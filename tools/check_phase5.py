@@ -98,8 +98,12 @@ if re.search(r"_conversation = \[ChatMessage\(role: 'user', content: 'App name:"
 # UI kit v2 and one version number everywhere.
 if "UI_KIT_VERSION = 2" not in kit_js:
     errors.append("applix-ui.js is not at UI_KIT_VERSION 2")
-if "static const version = 2;" not in read(ROOT / "src/container_app/lib/services/ui_kit.dart", "UiKit"):
-    errors.append("ui_kit.dart still advertises an old kit version")
+kit_document = read(ROOT / "src/container_app/lib/services/ui_kit_document.dart", "UiKitDocument")
+kit_facade = read(ROOT / "src/container_app/lib/services/ui_kit.dart", "UiKit")
+if "static const version = 2;" not in kit_document:
+    errors.append("ui_kit_document.dart still advertises an old kit version")
+if "version = UiKitDocument.version" not in kit_facade:
+    errors.append("ui_kit.dart no longer delegates the kit version to UiKitDocument")
 if "static const uiKitVersion = 2;" not in read(ROOT / "src/container_app/lib/services/app_project.dart", "AppProject"):
     errors.append("app_project.dart still advertises an old kit version")
 for name in ("icon", "mountIcons", "sparkline", "barChart", "donut"):

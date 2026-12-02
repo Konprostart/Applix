@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Dashboard</title>
+<style>
+body{font-family:system-ui,Roboto,sans-serif;background:var(--ax-bg,#0B0B12);color:var(--ax-text,#F2F3F7);min-height:100vh;margin:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px}
+.card{background:var(--ax-surface,#171722);border-radius:14px;padding:14px}
+.big{font-size:1.6rem;font-weight:700}
+.bar{height:8px;border-radius:4px;background:var(--ax-primary,#6C8CFF)}
+</style>
+</head><body>
+<div class="ax-appbar"><div class="ax-appbar__title">Dashboard</div></div>
+<div class="grid">
+  <div class="card"><div>Revenue</div><div class="big" id="kpi-revenue">0</div></div>
+  <div class="card"><div>Orders</div><div class="big" id="kpi-orders">0</div></div>
+  <div class="card" style="grid-column:1/-1">
+    <div>Weekly</div>
+    <svg id="chart" viewBox="0 0 200 80" width="100%" height="80">
+      <polyline id="line" fill="none" stroke="#6C8CFF" stroke-width="2" points=""/>
+    </svg>
+  </div>
+  <div class="card" style="grid-column:1/-1">
+    <input id="filter" placeholder="Filter..." autocomplete="off">
+    <div id="rows"></div>
+  </div>
+</div>
+<script>
+var rows=[
+  {name:'Alpha',value:120},{name:'Beta',value:80},{name:'Gamma',value:200}
+];
+function renderRows(filter){
+  var f=(filter||'').toLowerCase();
+  var shown=rows.filter(function(r){return r.name.toLowerCase().indexOf(f)>=0;});
+  document.getElementById('rows').innerHTML=shown.map(function(r){
+    return '<div class="card">'+r.name+' <b>'+r.value+'</b><div class="bar" style="width:'+
+      Math.min(100,r.value/2)+'%"></div></div>';
+  }).join('')||'<p>No matches</p>';
+  var total=shown.reduce(function(s,r){return s+r.value;},0);
+  document.getElementById('kpi-revenue').textContent=total;
+  document.getElementById('kpi-orders').textContent=shown.length;
+  var pts=shown.map(function(r,i){
+    return (i*60+10)+','+(70-Math.min(60,r.value/4));
+  }).join(' ');
+  document.getElementById('line').setAttribute('points',pts);
+}
+document.getElementById('filter').addEventListener('input',function(e){renderRows(e.target.value);});
+renderRows('');
+</script>
+</body></html>

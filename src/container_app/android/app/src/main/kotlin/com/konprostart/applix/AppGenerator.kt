@@ -41,82 +41,62 @@ class AppGenerator(private val context: Context) {
         private const val TEMPLATE_ASSET_WEB = "flutter_assets/assets/shell_template_web.apk"
 
         /**
-         * Guard injected first into every built app. It reports boot failures to
-         * the console and renders a visible error card instead of leaving the
-         * WebView on a blank "home screen" when a script fails.
+         * The runtime guard injected first into every built app.
+         *
+         * The JavaScript lives in assets/applix-runtime.js and is read at build
+         * time, exactly like the UI kit stylesheet: one source of truth for the
+         * preview, the packager and the tests. It builds `window.iappyx` before
+         * the first app script, records every uncaught error and replaces a
+         * permanent black screen with a readable failure card.
          */
-        internal val BOOT_GUARD = """
-<script id="applix-boot-guard">
-(function(){try{
-  function note(t){try{console.error('[Boot] '+t);}catch(_){}}
-  function fail(msg){try{
-    if(document.getElementById('applix-boot-error'))return;
-    var d=document.createElement('div');
-    d.id='applix-boot-error';
-    d.setAttribute('style','position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;'+
-      'display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;'+
-      'padding:24px;background:#0d0d1a;color:#fff;font:14px/1.5 system-ui,sans-serif;text-align:center');
-    var h=document.createElement('div');
-    h.textContent='The app failed to start';
-    h.style.cssText='font-weight:600;font-size:16px';
-    var p=document.createElement('div');
-    p.textContent=String(msg||'Unknown error');
-    p.style.cssText='opacity:.65;font-size:12px;max-width:32em';
-    var b=document.createElement('button');
-    b.textContent='Reload';
-    b.style.cssText='margin-top:8px;padding:10px 18px;border-radius:10px;border:0;'+
-      'background:#4f8cff;color:#fff;font:inherit';
-    b.addEventListener('click',function(){try{location.reload();}catch(_){}});
-    d.appendChild(h);d.appendChild(p);d.appendChild(b);
-    (document.body||document.documentElement).appendChild(d);
-  }catch(_){}}
-  window.addEventListener('error',function(e){note((e&&e.message)||'Script error');});
-  window.addEventListener('unhandledrejection',function(e){
-    note('Unhandled promise: '+((e&&e.reason&&e.reason.message)||(e&&e.reason)||'unknown'));
-  });
-  window.addEventListener('load',function(){setTimeout(function(){try{
-    var b=document.body;
-    if(!b)return;
-    var text=(b.innerText||'').replace(/\s+/g,'');
-    var media=b.querySelector('img,canvas,svg,video,table,input,button,select,textarea');
-    if(!text&&!media)fail('The app rendered an empty screen.');
-  }catch(_){}},1500);});
-}catch(_){}})();
-</script>
-""".trimIndent()
+        internal const val RUNTIME_ASSET = "flutter_assets/assets/applix-runtime.js"
 
-        internal fun injectBootGuard(html: String): String {
-            if (html.contains("id=\"applix-boot-guard\"")) return html
+        /** Wraps the runtime source in the script tag that ships in the app. */
+        internal fun wrapRuntimeGuard(js: String): String {
+            if (js.isBlank()) return ""
+            return "<script id=\"applix-runtime\">\n" + js + "\n</script>"
+        }
+
+        /** Inserts the runtime guard right after the document's real `<head>`. */
+        internal fun injectRuntimeGuard(html: String, guard: String): String {
+            if (guard.isEmpty()) return html
+            if (html.contains("id=\"applix-runtime\"")) return html
+            val head = HEAD_TAG.find(html)
+            if (head != null) {
+                val end = head.range.last + 1
+                return html.substring(0, end) + "\n" + guard + html.substring(end)
+            }
             return when {
-                html.contains("<head>") -> html.replaceFirst("<head>", "<head>\n$BOOT_GUARD")
-                html.contains("<head ") -> {
-                    val idx = html.indexOf(">")
-                    html.substring(0, idx + 1) + "\n" + BOOT_GUARD + html.substring(idx + 1)
-                }
-                html.contains("<html>") -> html.replaceFirst("<html>", "<html>\n<head>\n$BOOT_GUARD\n</head>")
-                else -> "$BOOT_GUARD\n$html"
+                html.contains("<html>") -> html.replaceFirst("<html>", "<html>\n<head>\n$guard\n</head>")
+                else -> "$guard\n$html"
             }
         }
 
+        private val HEAD_TAG = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
+
         /**
          * Injects the design system into an HTML document. Pure function, so it
-         * can be covered by unit tests - the CSS comes from the caller.
+         * can be covered by unit tests - the CSS and the guard come from the
+         * caller.
          */
-        internal fun applyUiKit(html: String, css: String): String {
+        internal fun applyUiKit(html: String, css: String, guard: String = ""): String {
             val lower0 = html.lowercase()
-            if (lower0.contains("applix-ui") && (lower0.contains("content=\"off\"") || lower0.contains("content='off'"))) {
-                return html
-            }
-            val guarded = injectBootGuard(html)
+            // The UI kit can be switched off; the runtime guard cannot. It is
+            // what turns a black screen into a readable error, and no app is
+            // allowed to opt out of that.
+            val optedOut = lower0.contains("applix-ui") &&
+                (lower0.contains("content=\"off\"") || lower0.contains("content='off'"))
+            val guarded = injectRuntimeGuard(html, guard)
+            if (optedOut) return guarded
             if (css.isEmpty()) return guarded
             if (guarded.contains("id=\"applix-ui-kit\"")) return guarded
             val block = "<style id=\"applix-ui-kit\">\n$css\n</style>"
+            val head = HEAD_TAG.find(guarded)
+            if (head != null) {
+                val end = head.range.last + 1
+                return guarded.substring(0, end) + "\n" + block + guarded.substring(end)
+            }
             return when {
-                guarded.contains("<head>") -> guarded.replaceFirst("<head>", "<head>\n$block")
-                guarded.contains("<head ") -> {
-                    val idx = guarded.indexOf(">")
-                    guarded.substring(0, idx + 1) + "\n" + block + guarded.substring(idx + 1)
-                }
                 guarded.contains("<html>") -> guarded.replaceFirst("<html>", "<html>\n<head>\n$block\n</head>")
                 else -> "$block\n$guarded"
             }
@@ -176,7 +156,28 @@ class AppGenerator(private val context: Context) {
         if (js.isNotEmpty()) assets["applix-ui.js"] = js.toByteArray(Charsets.UTF_8)
     }
 
-    private fun withUiKit(html: String): String = applyUiKit(html, uiKit())
+    private fun withUiKit(html: String): String = applyUiKit(html, uiKit(), runtimeGuard())
+
+    @Volatile private var runtimeGuardCache: String? = null
+
+    /**
+     * The runtime guard script (assets/applix-runtime.js) wrapped in its tag.
+     * Read once per process; an empty string only if the asset is missing, in
+     * which case the app still builds and simply runs without the guard.
+     */
+    private fun runtimeGuard(): String {
+        runtimeGuardCache?.let { return it }
+        val wrapped = try {
+            context.assets.open(RUNTIME_ASSET).use {
+                wrapRuntimeGuard(it.readBytes().toString(Charsets.UTF_8))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Runtime guard not available: ${e.message}")
+            ""
+        }
+        runtimeGuardCache = wrapped
+        return wrapped
+    }
     /**
      * Per-app theme the shell applies to the system bars. The builder decides
      * the colors: a light app gets light bars with dark icons, everything else

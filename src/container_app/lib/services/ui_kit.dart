@@ -3,26 +3,35 @@
 /// The stylesheet is added as the FIRST <style> block, so an app's own CSS
 /// always wins. Apps can opt out with:
 ///   <meta name="applix-ui" content="off">
+///
+/// The string transforms live in [UiKitDocument], which has no Flutter
+/// dependency, so the packager, the preview and the test harness run exactly
+/// the same code (see tools/e2e/normalize.dart).
 library;
 
-import 'dart:convert';
-
 import 'package:flutter/services.dart' show rootBundle;
+
+import 'ui_kit_document.dart';
+
+export 'ui_kit_document.dart' show UiKitDocument;
 
 class UiKit {
   static const assetPath = 'assets/applix-ui.css';
   static const jsAssetPath = 'assets/applix-ui.js';
-  static const styleId = 'applix-ui-kit';
 
-  /// Names of the kit files shipped next to index.html in every built app.
-  static const cssFileName = 'applix-ui.css';
-  static const jsFileName = 'applix-ui.js';
+  /// The runtime guard that runs before every app script (bridge namespace,
+  /// error capture, black-screen watchdog). Injected by the preview and by the
+  /// packager, so both environments behave identically.
+  static const runtimeAssetPath = 'assets/applix-runtime.js';
 
-  /// Version advertised in app.json (`uiKit.version`).
-  static const version = 2;
+  static const styleId = UiKitDocument.styleId;
+  static const cssFileName = UiKitDocument.cssFileName;
+  static const jsFileName = UiKitDocument.jsFileName;
+  static const version = UiKitDocument.version;
 
   static String? _css;
   static String? _js;
+  static String? _runtime;
 
   /// The design system CSS (cached after the first read).
   static Future<String> loadCss() async {
@@ -35,7 +44,7 @@ class UiKit {
     return _css!;
   }
 
-  /// The companion ES module (cached after the first read).
+  /// The companion UI kit script (cached after the first read).
   static Future<String> loadJs() async {
     if (_js != null) return _js!;
     try {
@@ -46,65 +55,34 @@ class UiKit {
     return _js!;
   }
 
-  /// True when the app explicitly opted out of the UI kit.
-  static bool isOptedOut(String html) {
-    final lower = html.toLowerCase();
-    if (!lower.contains('applix-ui')) return false;
-    return lower.contains('content="off"') || lower.contains("content='off'");
+  /// The runtime guard source (cached after the first read).
+  static Future<String> loadRuntime() async {
+    if (_runtime != null) return _runtime!;
+    try {
+      _runtime = await rootBundle.loadString(runtimeAssetPath);
+    } catch (_) {
+      _runtime = '';
+    }
+    return _runtime!;
   }
 
-  /// True when the app asked for an edge-to-edge (immersive) layout.
-  static bool wantsEdgeToEdge(String html) {
-    final lower = html.toLowerCase();
-    if (!lower.contains('applix-edge-to-edge')) return false;
-    return lower.contains('content="true"') || lower.contains("content='true'");
-  }
+  static bool isOptedOut(String html) => UiKitDocument.isOptedOut(html);
+
+  static bool wantsEdgeToEdge(String html) => UiKitDocument.wantsEdgeToEdge(html);
 
   /// Inject the design system into an HTML document.
   static Future<String> applyTo(String html) async {
     final css = await loadCss();
-    return inject(html, css);
+    return UiKitDocument.applyTo(html, css);
   }
 
   /// Pure variant of [applyTo] - inserts the stylesheet after <head>.
-  static String inject(String html, String css) {
-    if (isOptedOut(html)) return html;
-    if (css.isEmpty) return html;
-    if (html.contains('id="$styleId"')) return html;
-    final block = '<style id="$styleId">\n$css\n</style>';
-    if (html.contains('<head>')) {
-      return html.replaceFirst('<head>', '<head>\n$block');
-    }
-    if (html.contains('<head ')) {
-      final idx = html.indexOf('>');
-      return '${html.substring(0, idx + 1)}\n$block${html.substring(idx + 1)}';
-    }
-    if (html.contains('<html>')) {
-      return html.replaceFirst('<html>', '<html>\n<head>\n$block\n</head>');
-    }
-    return '$block\n$html';
-  }
+  static String inject(String html, String css) => UiKitDocument.applyTo(html, css);
 
   /// Per-app theme written next to index.html in the built APK.
-  /// The shell reads it and applies the status/navigation bar colors.
   static String buildAppTheme({
     int? accentColor,
     bool edgeToEdge = false,
-  }) {
-    final accent = accentColor ?? 0xFF4FC3F7;
-    final hex = '#${(accent & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
-    // Light icons on the system bars unless the accent is very light.
-    final r = (accent >> 16) & 0xFF;
-    final g = (accent >> 8) & 0xFF;
-    final b = accent & 0xFF;
-    final luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-    final lightIcons = luminance < 0.55;
-    return jsonEncode({
-      'statusBar': hex,
-      'statusBarLight': lightIcons,
-      'navBar': hex,
-      'navBarLight': lightIcons,
-      'edgeToEdge': edgeToEdge,
-    });
-  }
+  }) =>
+      UiKitDocument.buildAppTheme(accentColor: accentColor, edgeToEdge: edgeToEdge);
 }

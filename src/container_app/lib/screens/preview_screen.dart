@@ -100,54 +100,22 @@ class _PreviewScreenState extends State<PreviewScreen> {
   console.error=function(){s('error',arguments);_err.apply(console,arguments);};
   console.warn=function(){s('warn',arguments);_warn.apply(console,arguments);};
   console.info=function(){s('info',arguments);_info.apply(console,arguments);};
-  window.onerror=function(msg,url,line,col){s('error',['['+line+':'+col+'] '+msg]);};
-  window.onunhandledrejection=function(e){s('error',['Unhandled promise: '+e.reason]);};
+  // addEventListener, not window.onerror: an assignment would replace a handler
+  // the app installs itself, and the preview would then behave differently
+  // from the installed APK.
+  window.addEventListener('error',function(e){s('error',['['+(e&&e.lineno)+':'+(e&&e.colno)+'] '+((e&&e.message)||'Script error')]);});
+  window.addEventListener('unhandledrejection',function(e){s('error',['Unhandled promise: '+((e&&e.reason&&e.reason.message)||(e&&e.reason))]);});
 })();
 </script>
 ''';
 
-  // ── Boot guard (injected before everything; never leaves a blank screen) ──
-  static const _bootGuard = r'''
-<script id="applix-boot-guard">
-(function(){try{
-  function note(t){try{console.error('[Boot] '+t);}catch(_){}}
-  function fail(msg){try{
-    if(document.getElementById('applix-boot-error'))return;
-    var d=document.createElement('div');
-    d.id='applix-boot-error';
-    d.setAttribute('style','position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;'+
-      'display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;'+
-      'padding:24px;background:#0d0d1a;color:#fff;font:14px/1.5 system-ui,sans-serif;text-align:center');
-    var h=document.createElement('div');
-    h.textContent='The app failed to start';
-    h.style.cssText='font-weight:600;font-size:16px';
-    var p=document.createElement('div');
-    p.textContent=String(msg||'Unknown error');
-    p.style.cssText='opacity:.65;font-size:12px;max-width:32em';
-    var b=document.createElement('button');
-    b.textContent='Reload';
-    b.style.cssText='margin-top:8px;padding:10px 18px;border-radius:10px;border:0;'+
-      'background:#4f8cff;color:#fff;font:inherit';
-    b.addEventListener('click',function(){try{location.reload();}catch(_){}});
-    d.appendChild(h);d.appendChild(p);d.appendChild(b);
-    (document.body||document.documentElement).appendChild(d);
-  }catch(_){}}
-  window.addEventListener('error',function(e){
-    note((e&&e.message)||'Script error');
-  });
-  window.addEventListener('unhandledrejection',function(e){
-    note('Unhandled promise: '+((e&&e.reason&&e.reason.message)||(e&&e.reason)||'unknown'));
-  });
-  window.addEventListener('load',function(){setTimeout(function(){try{
-    var b=document.body;
-    if(!b)return;
-    var text=(b.innerText||'').replace(/\s+/g,'');
-    var media=b.querySelector('img,canvas,svg,video,table,input,button,select,textarea');
-    if(!text&&!media)fail('The app rendered an empty screen.');
-  }catch(_){}},1500);});
-}catch(_){}})();
-</script>
-''';
+  // ── Runtime guard ──
+  //
+  // The guard is NOT defined here any more: the preview and the packager both
+  // inline assets/applix-runtime.js as the first script of the document. It
+  // builds window.iappyx before the first app script, records uncaught errors
+  // and replaces a permanent black screen with a readable failure card. Keeping
+  // one copy is what makes the preview and the installed APK behave the same.
 
   // ── Bridge shim (creates window.iappyx with working subset) ──
   static const _bridgeShim = r'''
@@ -813,7 +781,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
     // Final pass on the exact bytes the WebView gets: the kit above is a module
     // and a classic <script src> pointing at it would die on its `export`.
     final served = ScriptSanitizer.normalize(
-      _injectScripts(html),
+      await _injectScripts(html),
       {...kitFiles, ...widget.projectFiles},
     );
     final injected = served.html;
@@ -1097,16 +1065,22 @@ class _PreviewScreenState extends State<PreviewScreen> {
     }
   }
 
-  String _injectScripts(String html) {
-    // Insert console capture + bridge shim right after <head> or at the very start
-    var scripts = _bootGuard + _consoleCapture + _bridgeShim;
+  /// Prepends the same runtime the installed APK gets, plus the preview-only
+  /// console capture and bridge shim.
+  ///
+  /// The order matches the APK: the runtime guard is the first script of the
+  /// document, so the bridge namespace exists before any app script runs.
+  Future<String> _injectScripts(String html) async {
+    final runtime = await UiKit.loadRuntime();
+    final guard = runtime.isEmpty
+        ? ''
+        : '<script id="applix-runtime">\n$runtime\n</script>';
+    var scripts = guard + _consoleCapture + _bridgeShim;
     if (widget.verifyOnly) scripts += RuntimeProbe.bootstrap;
-    final headIdx = html.toLowerCase().indexOf('<head');
-    if (headIdx != -1) {
-      final closeIdx = html.indexOf('>', headIdx);
-      if (closeIdx != -1) {
-        return html.substring(0, closeIdx + 1) + scripts + html.substring(closeIdx + 1);
-      }
+    if (scripts.isEmpty) return html;
+    final head = RegExp(r'<head\b[^>]*>', caseSensitive: false).firstMatch(html);
+    if (head != null) {
+      return html.substring(0, head.end) + scripts + html.substring(head.end);
     }
     return scripts + html;
   }

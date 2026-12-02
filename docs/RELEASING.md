@@ -4,6 +4,53 @@ A release is a git tag (`vX.Y.Z`). Pushing the tag runs
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds the APKs and
 publishes them as a GitHub Release.
 
+## The official signing identity — do not replace it
+
+Every published Applix APK has been signed by the same certificate since the first
+release (v0.1.0, 2026-10-19):
+
+| | |
+| --- | --- |
+| Subject | `CN=Applix, O=Konprostart, C=NL` (self-signed) |
+| SHA-256 | `4B:C6:96:17:04:29:FD:83:2D:53:FB:D3:40:DA:9B:13:1A:A4:BB:CF:47:3D:5B:E1:80:41:84:A6:A3:F8:A8:34` |
+| SHA-1 | `61:73:91:F5:17:CF:8E:76:19:19:F2:D4:CB:5C:0B:6B:53:C7:1A:7A` |
+| Validity | 2026-10-18 → 2054-03-06 |
+| Key | RSA 2048, PKCS#12, alias `applix` |
+
+The fingerprint is pinned in [`tools/release_identity.py`](../tools/release_identity.py).
+
+Android identifies an installed app by this certificate, so:
+
+1. **Never generate a replacement release key.** A new certificate means no existing
+   installation can ever be updated again — only uninstalled, together with the
+   user's projects.
+2. **Never rotate, overwrite, delete or print the four secrets.** They are the only
+   copy of the private key.
+3. **Never publish a debug-signed APK.** Without `key.properties`, Gradle falls back
+   to the Android debug key.
+4. **Never publish an APK whose certificate has not been verified.**
+
+Verify any APK before publishing it:
+
+```bash
+python3 tools/verify_apk.py --apk Applix-0.9.15-container.apk \
+  --package com.konprostart.applix
+```
+
+It fails unless the certificate is the official one, the `applicationId` is
+unchanged, and the APK carries a valid v2 signature. On a phone, the installed
+signer must show the same SHA-256:
+
+```bash
+adb shell pm dump com.konprostart.applix | grep -A2 "signatures"
+```
+
+**Backup status.** The private key exists *only* as the four GitHub Actions
+secrets. No copy has been found in the repository, its history, CI artifacts,
+gists or any workspace directory, and GitHub secrets are write-only. An
+independent backup must be made from the original `applix-release.p12`, created
+once on a machine that is no longer available.
+
 ## One-time setup: signing key and secrets
 
 The container APK is signed with a dedicated release key. The key never enters the repository —
@@ -55,11 +102,13 @@ a debug signature.
 **1. Bump the version.** Edit the `VERSION` file at the repo root:
 
 ```
-0.1.0+1
+0.9.16
 ```
 
-Format: `<major>.<minor>.<patch>[+<build>]`. The build number is an integer that must increase
-for every release. `+1` is the first build of `0.1.0`.
+Format: `<major>.<minor>.<patch>`. The Android `versionCode` is derived from it
+(`major * 100000000 + minor * 100000 + patch`), so every published APK must have a
+**higher** semantic version than the previous one — 0.9.15 is `900015`, one above
+0.9.14's `900014`. Android refuses an update with a lower version code.
 
 **2. Sync the version everywhere:**
 

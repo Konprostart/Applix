@@ -43,3 +43,7 @@ src/container_app/.packages
 # Python
 __pycache__/
 *.pyc
+
+# Node tooling for the runtime harness (tools/e2e)
+**/node_modules/
+**/package-lock.json

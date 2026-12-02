@@ -111,6 +111,16 @@ void main() {
       expect(twice, out);
     });
 
+    test('a body whose markup is rendered by a script gets no fallback card', () {
+      // The static pass cannot know what the script draws, and a card that says
+      // "This screen came back empty" inside a working app is worse than
+      // nothing. The runtime guard reports a real failure instead.
+      const html = '<html><head></head><body><div id="app"></div>'
+          '<script>document.getElementById("app").textContent="Hi";</script></body></html>';
+      final out = ScriptSanitizer.normalize(html, const {}).html;
+      expect(out, isNot(contains('applix-visible-fallback')));
+    });
+
     test('a body with a heading and a button is left without a fallback', () {
       const html = '<html><head></head><body><h1>Notes</h1>'
           '<button onclick="go()">Add</button></body></html>';

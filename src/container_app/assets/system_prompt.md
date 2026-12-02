@@ -69,8 +69,11 @@ Every app must show real content on the first paint, without waiting for anythin
 - If a kit helper is missing, degrade to plain DOM/HTML that still works. Load the kit
   with `<script src="applix-ui.js"></script>` (classic) and never depend on it having
   run: render first, enhance afterwards.
-- The platform installs a boot guard that replaces a blank screen with "The app failed
-  to start" plus the error. It is the last resort, not a substitute for the above.
+- The platform installs a runtime guard that runs before your first script. It records
+  every uncaught error and, if nothing on screen is visible after the page settles, it
+  replaces the black screen with "The app did not start" plus the real error. It is the
+  last resort, not a substitute for the rules above: a screen whose text is the same
+  colour as its background, or that is stuck at `opacity: 0`, counts as a black screen.
 - **Zero tolerance for module syntax in your output.** Never write the words `export`
   or `import` anywhere (`Uncaught SyntaxError: Unexpected token 'export'` kills every
   button). Declare functions and state at top level or inside an IIFE, attach what
@@ -189,14 +192,28 @@ before writing code. Do not restate the plan in prose.
 - **Offline-primary**: Works offline with cache, fetches when online. Always show cached data first. Wrap API calls in timeout+try-catch+cached fallback.
 - **Network-required**: Only if app fundamentally cannot work offline. Show clear offline error.
 
-## Bridge init (REQUIRED — bridge loads async after page)
+## Bridge access (the bridge exists before your first line of code)
+`window.iappyx` is created by the runtime guard as the very first script of the
+document, so a normal script at the end of `<body>` can use it immediately:
+
 ```javascript
-function _initBridge(){
-  if(typeof iappyx==='undefined'){setTimeout(_initBridge,50);return;}
-  onReady();
-}
-window.addEventListener('load',function(){setTimeout(_initBridge,200)});
+var state = JSON.parse(iappyx.load('state') || '{}');   // works on the first line
+iappyx.save('state', JSON.stringify(state));
 ```
+
+Do not wait for `load`, do not poll with `setTimeout`. A call to `iappyx` at the
+top of a script is safe and is the expected shape. Wrap the startup in one
+try/catch: if anything fails, show the message in the DOM instead of leaving the
+screen empty:
+
+```javascript
+function onReady(){ /* render here, using iappyx */ }
+try{ onReady(); }
+catch(err){ document.body.innerHTML='<div class="ax-empty">'+err.message+'</div>'; }
+```
+
+Rendering never depends on the bridge: draw the screen first, then read and save
+data. A bridge call that fails must never be the reason the UI is missing.
 
 ## Async callback pattern (used by camera, location, contacts, SMS, calendar, biometric, NFC, audio recording)
 ```javascript
@@ -933,10 +950,9 @@ body{font-family:system-ui,Roboto,sans-serif;background:var(--ax-bg);color:var(-
 <div class="ax-appbar"><div class="ax-appbar__title">APP_NAME</div></div>
 <div class="ax-page"><div id="app"></div></div>
 <script>
-function _initBridge(){if(typeof iappyx==='undefined'){setTimeout(_initBridge,50);return;}onReady();}
-window.addEventListener('load',function(){setTimeout(_initBridge,200)});
 var appState={};
 function onReady(){appState=JSON.parse(iappyx.load('state')||'{}');render();}
+try{onReady()}catch(err){document.getElementById('app').innerHTML='<div class="ax-empty">'+err.message+'</div>'}
 function saveState(){iappyx.save('state',JSON.stringify(appState));}
 function render(){var el=document.getElementById('app');/* render here, handle empty state */}
 </script>

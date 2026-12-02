@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Static</title>
+<style>
+body{font-family:system-ui,Roboto,sans-serif;background:var(--ax-bg,#0B0B12);color:var(--ax-text,#F2F3F7);min-height:100vh;margin:0}
+.wrap{padding:20px;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--ax-surface,#171722);border-radius:14px;padding:16px}
+</style>
+</head><body>
+<div class="ax-appbar"><div class="ax-appbar__title">Static demo</div></div>
+<div class="wrap">
+  <div class="card">
+    <h2>No JavaScript at all</h2>
+    <p>This document must render on the very first frame.</p>
+  </div>
+  <button class="ax-btn" onclick="document.getElementById('out').textContent='clicked '+Date.now()">Tap me</button>
+  <div id="out" class="card">not clicked yet</div>
+</div>
+</body></html>

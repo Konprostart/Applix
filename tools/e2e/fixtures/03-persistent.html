@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Notes</title>
+<style>
+body{font-family:system-ui,Roboto,sans-serif;background:var(--ax-bg,#0B0B12);color:var(--ax-text,#F2F3F7);min-height:100vh;margin:0}
+.wrap{padding:16px;display:flex;flex-direction:column;gap:10px}
+input{background:var(--ax-surface,#171722);border:0;border-radius:10px;padding:12px;color:inherit;font:inherit}
+.note{background:var(--ax-surface,#171722);border-radius:10px;padding:12px}
+</style>
+</head><body>
+<div class="ax-appbar"><div class="ax-appbar__title">Notes</div></div>
+<div class="wrap">
+  <input id="inp" placeholder="Write a note..." autocomplete="off">
+  <button class="ax-btn" id="add">Add note</button>
+  <div id="list"></div>
+</div>
+<script>
+var notes=[];
+function render(){
+  var list=document.getElementById('list');
+  if(!notes.length){list.innerHTML='<p class="note">No notes yet.</p>';return;}
+  list.innerHTML=notes.map(function(n,i){
+    return '<div class="note">'+n.text+' <button onclick="del('+i+')">x</button></div>';
+  }).join('');
+}
+function del(i){notes.splice(i,1);save();render();}
+function save(){try{iappyx.save('notes',JSON.stringify(notes));}catch(e){console.error('save failed: '+e.message);}}
+document.getElementById('add').addEventListener('click',function(){
+  var inp=document.getElementById('inp');
+  if(!inp.value.trim())return;
+  notes.push({text:inp.value.trim()});
+  inp.value='';
+  save();
+  render();
+});
+function init(){
+  if(typeof iappyx==='undefined'){setTimeout(init,50);return;}
+  try{notes=JSON.parse(iappyx.load('notes')||'[]');}catch(e){notes=[];}
+  render();
+}
+window.addEventListener('load',function(){setTimeout(init,100)});
+</script>
+</body></html>

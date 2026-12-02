@@ -10,6 +10,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.15] - 2026-12-02
+
+### Fixed
+- **Black screen on generated apps (P0).** `window.iappyx` was created by
+  `ShellActivity.onPageFinished`, i.e. *after* the document's `load` event. Any app
+  that touched the bridge at startup - which is what the system prompt asks for -
+  died with `ReferenceError: iappyx is not defined` before rendering, and the user
+  got a black screen that worked in the preview. The bundled starter
+  `assets/starters/counter.html` reproduced it: it read `iappyx.load('count')` on
+  its first line, so the counter was dead in every installed APK.
+  A new shipped script, `assets/applix-runtime.js`, is injected as the **first**
+  script of every document by both the packager (`AppGenerator`) and the preview
+  (`PreviewScreen`), so the bridge object exists before the first line of app
+  code, in both environments. Startup is deterministic; nothing waits or polls.
+- **Silent failures.** The same runtime records uncaught errors, unhandled
+  rejections and `console.error` into `window.__applixRuntime`, and shows a
+  readable "The app did not start" card with the real message when nothing on
+  screen is visible after the page settles. It removes itself if the app
+  recovers, and stays out of the way while the app is drawing.
+- **Black-on-black and `opacity: 0` screens** are detected as black screens: the
+  guard checks layout, collapsed ancestors and text/background contrast, not just
+  whether the DOM is empty.
+- **A false "This screen came back empty" card** was injected into every app whose
+  markup is built by JavaScript (an empty `#app` plus a script). The static pass
+  now leaves those documents alone and lets the runtime report a real failure
+  instead of painting a wrong claim into a working app.
+- **The `<head>` injection point** for the UI kit and the guard is found from the
+  `<head ...>` tag itself. `html.indexOf('>')` landed on the end of the
+  `<!DOCTYPE>` declaration for any document written as `<head lang="en">`, and put
+  both blocks in front of `<html>`.
+
+### Changed
+- The runtime guard, the UI kit injection and the preview now run from single
+  sources (`assets/applix-runtime.js`, `lib/services/ui_kit_document.dart`); the
+  duplicated inline copies in Kotlin and Dart are gone.
+- **Prompt and SPEC:** the bridge is documented as available before the first
+  script; the `_initBridge` polling pattern is removed and a single try/catch
+  startup block replaces it.
+- `UiAuditor` flags a first paint that is only an empty container (`first-paint`),
+  the shape that produces black screens, so the polish pass fixes it.
+
+### Added
+- `tools/e2e/` - a runtime harness that prepares a document with the production
+  transforms and executes it in jsdom in both execution models (preview and
+  installed APK), with end-to-end flows for controls, navigation, persistence,
+  charts and bridge use, plus deliberately broken fixtures that must report an
+  error instead of leaving a black screen.
+- `tools/check_runtime_guard.py` - fails if the preview, the packager and the
+  shipped guard drift apart.
+
+### Release engineering
+- **The release identity is pinned in the repository.**
+  `tools/release_identity.py` holds the official certificate SHA-256
+  (`4B:C6:96:17:...:A8:34`) and `tools/verify_apk.py` checks any APK against it
+  with `apksigner` and `aapt`: the certificate must match, the `applicationId`
+  must be unchanged, the APK must carry a valid v2 signature and it must not be
+  signed with the Android debug key.
+- **`docs/RELEASING.md`** now documents the real procedure, the certificate and
+  why it must never be replaced, and `AGENTS.md` records the permanent rules for
+  whoever works on this project next: every completed task ends in a new signed,
+  verified, downloadable APK whose `versionCode` is higher than the last one.
+
 ## [0.9.14] - 2026-10-22
 
 ### Changed

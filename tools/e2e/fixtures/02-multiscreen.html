@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Multi screen</title>
+<style>
+body{font-family:system-ui,Roboto,sans-serif;background:var(--ax-bg,#0B0B12);color:var(--ax-text,#F2F3F7);min-height:100vh;margin:0}
+.screen{display:none;padding:16px}
+.screen.active{display:block}
+nav{display:flex;gap:8px;padding:12px;background:var(--ax-surface,#171722)}
+</style>
+</head><body>
+<div class="ax-appbar"><div class="ax-appbar__title">Multi screen</div></div>
+<nav>
+  <button id="nav-a" onclick="go('a')">Screen A</button>
+  <button id="nav-b" onclick="go('b')">Screen B</button>
+  <button id="nav-c" onclick="go('c')">Screen C</button>
+</nav>
+<section id="screen-a" class="screen active"><h2>Screen A</h2><p>First screen, visible on boot.</p></section>
+<section id="screen-b" class="screen"><h2>Screen B</h2><p>Second screen.</p></section>
+<section id="screen-c" class="screen"><h2>Screen C</h2><p>Third screen.</p></section>
+<script>
+function go(name){
+  var all=document.querySelectorAll('.screen');
+  for(var i=0;i<all.length;i++){all[i].classList.remove('active');}
+  var el=document.getElementById('screen-'+name);
+  if(el)el.classList.add('active');
+  window.__lastScreen=name;
+}
+</script>
+</body></html>

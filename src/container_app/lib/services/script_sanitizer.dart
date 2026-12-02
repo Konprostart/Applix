@@ -185,9 +185,14 @@ class ScriptSanitizer {
   ///
   /// * A root container (`html`, `body`, `main`, `#app`, `#root`) styled with
   ///   `display: none` is switched to `display: block`.
-  /// * A `<body>` with no visible text and no controls gets a visible card that
-  ///   says the screen came back empty. The user sees the problem instead of a
-  ///   black screen.
+  /// * A `<body>` with no visible text, no controls and **no script** gets a
+  ///   visible card that says the screen came back empty.
+  ///
+  /// A body that only holds an empty container plus a script is NOT touched: the
+  /// script may render the whole app (the usual SPA shape), so a static "this
+  /// screen came back empty" card would be a false claim painted into a working
+  /// app. Real failures there are caught at runtime by assets/applix-runtime.js,
+  /// which reports the actual error instead of guessing.
   /// Fragments without a body are only checked for the hidden-root rule.
   static String ensureVisibleContent(String html) {
     if (html.contains('id="applix-visible-fallback"')) return html;
@@ -203,6 +208,8 @@ class ScriptSanitizer {
         .replaceAll(RegExp(r'<[^>]*>'), '')
         .replaceAll(RegExp(r'\s+'), '');
     if (visibleText.isNotEmpty || _controlTag.hasMatch(inner)) return unhidden;
+    // Markup is rendered by JavaScript: the runtime guard decides, not this pass.
+    if (_scriptTag.hasMatch(inner)) return unhidden;
 
     const fallback = '<div id="applix-visible-fallback" style="'
         'margin:24px;padding:20px;border-radius:14px;'

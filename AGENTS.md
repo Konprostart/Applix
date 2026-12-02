@@ -1,0 +1,103 @@
+# Instructions for coding agents working on Applix
+
+Applix is an Android app that generates other Android apps on the device. This
+file is the short, permanent contract for anyone - human or agent - changing it.
+Read it before touching code, and read
+[`docs/RELEASING.md`](docs/RELEASING.md) before releasing.
+
+## 1. The release signing identity is sacred
+
+Every published Applix APK is signed by one certificate:
+
+```
+SHA-256 4B:C6:96:17:04:29:FD:83:2D:53:FB:D3:40:DA:9B:13:1A:A4:BB:CF:47:3D:5B:E1:80:41:84:A6:A3:F8:A8:34
+CN=Applix, O=Konprostart, C=NL
+```
+
+Android identifies an installed app by this certificate. Changing it means every
+existing user can never update Applix again - they would have to uninstall it
+and lose all their projects.
+
+- **Never** generate a replacement release key.
+- **Never** rotate, overwrite, delete, print or log the four GitHub secrets
+  (`APPLIX_KEYSTORE_BASE64`, `APPLIX_KEYSTORE_PASSWORD`, `APPLIX_KEY_ALIAS`,
+  `APPLIX_KEY_PASSWORD`).
+- **Never** publish an APK whose certificate has not been verified.
+- The certificate is pinned in `tools/release_identity.py`. `tools/verify_apk.py` checks
+  any built APK against it.
+
+This is the *release* key. It is not the key Applix uses to sign the mini-apps it
+generates (`KeyManager.kt`, Android Keystore alias `applix_signing_key`). Do not
+confuse the two.
+
+## 2. Every completed task ends in a published, signed update
+
+This is the standing workflow, not an optional extra:
+
+1. Make the change.
+2. Run the tests and guards (section 4).
+3. Commit and push to `main`.
+4. Tag the release (`vX.Y.Z`) and push the tag; CI builds, signs and publishes
+   the APK. See [`docs/RELEASING.md`](docs/RELEASING.md).
+5. Report: version name, `versionCode`, commit SHA, GitHub Actions run ID, the
+   release URL and the direct APK download URL.
+
+Do not silently skip step 4. If a genuine permission or technical blocker stops
+publication, finish everything else and state the exact blocker.
+
+## 3. Version rules
+
+- `VERSION` is the single source of truth (`<major>.<minor>.<patch>`).
+- Every published APK must have a **higher `versionCode`** than the previous one.
+  It is derived as `major * 100000000 + minor * 100000 + patch`, so bumping the
+  patch is enough. The release workflow compares the new APK against the last
+  published one and fails if it did not increase.
+- `python3 tools/sync_version.py` propagates the version; CI fails on drift.
+
+## 4. What must pass before a release
+
+```bash
+python3 tools/sync_version.py --check
+python3 tools/changelog.py --check
+python3 tools/gen_bridge_index.py --check
+python3 tools/check_*.py            # every static guard
+node tools/runtime_probe_check.js
+node tools/e2e/run-all.js           # preview vs APK runtime, black screens
+```
+
+The last one is the guard for the most important product bug in this project:
+**generated apps must never open to a black screen, and the preview must behave
+the same as the installed APK.**
+
+## 5. Preserve existing work
+
+- Do not reset, discard or "clean up" uncommitted work to make a task easier.
+- Do not rewrite or fork the application.
+- Do not delete user data, projects, tags or releases.
+- Fix remaining problems rather than reverting the fixes that created them.
+
+## 6. Debug builds are never releases
+
+A build without `src/container_app/key.properties` is signed with the Android
+debug key. It cannot update an installed Applix and must never be published or
+described as an official APK.
+
+- Local: `./build.sh` → `bin/Applix.apk` (debug).
+- CI: the `build-checks` artifact is debug-signed; never install it over an
+  official build.
+- Release assets: only `Applix-<version>-container.apk` is the app. The
+  `Applix-<version>-shell-*.apk` files are generator inputs.
+
+Before publishing anything, verify it:
+
+```bash
+python3 tools/verify_apk.py --apk <file>.apk --package com.konprostart.applix
+```
+
+## 7. Honesty about verification
+
+- Do not claim real-device verification unless a device or emulator was actually
+  used. `apksigner` + `aapt` on the produced bytes is not a device test.
+- Do not hide errors behind a fake success screen. Generated apps must show a
+  readable failure when they fail.
+- Do not add insecure debugging interfaces to production apps.

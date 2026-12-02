@@ -20,6 +20,12 @@ class UiAuditor {
   static final RegExp _headingPattern =
       RegExp(r'<h([1-6])(\s[^>]*)?>([\s\S]*?)</h\1\s*>', caseSensitive: false);
 
+  static final RegExp _bodyBlock =
+      RegExp(r'<body\b[^>]*>([\s\S]*?)</body>', caseSensitive: false);
+  static final RegExp _bodyVisibleMarkup = RegExp(
+      r'<(button|input|select|textarea|img|canvas|svg|video|table|ul|ol|form|h[1-6]|p)\b',
+      caseSensitive: false);
+
   /// Audits an HTML document and returns the violations that were found.
   static List<UiViolation> audit(String html) {
     final issues = <UiViolation>[];
@@ -93,6 +99,25 @@ class UiAuditor {
         !lower.contains('--ax-safe-top')) {
       issues.add(const UiViolation('safe-area',
           'A fixed element sits at top:0 - pad it with var(--ax-safe-top) so it is not under the status bar.'));
+    }
+
+    // The shape behind most black screens: a first paint that is nothing but an
+    // empty container, with all markup left to a script that can fail or run
+    // late. The screen must carry its own content from the first frame.
+    final body = _bodyBlock.firstMatch(html);
+    if (body != null) {
+      final inner = (body.group(1) ?? '')
+          .replaceAll(RegExp(r'<script\b[\s\S]*?</script>', caseSensitive: false), '')
+          .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '');
+      final text = inner.replaceAll(RegExp(r'<[^>]*>'), '').replaceAll(RegExp(r'\s+'), '');
+      if (text.isEmpty && !_bodyVisibleMarkup.hasMatch(inner)) {
+        issues.add(const UiViolation(
+          'first-paint',
+          'The <body> has nothing to show before JavaScript runs. Render the top bar, '
+              'the main content and the primary action as real markup, then enhance '
+              'them - an empty container is a black screen when the script fails.',
+        ));
+      }
     }
 
     if (!lower.contains('ax-empty') &&

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Opacity</title>
+<style>
+body{margin:0;background:#0B0B12}
+#app{opacity:0;transition:opacity .3s}
+#app.revealed{opacity:1}
+</style>
+</head><body>
+<div id="app">
+  <h1>This never becomes visible</h1>
+  <button id="b">A button that is invisible</button>
+</div>
+<script>
+// The reveal happens on a script that throws first: everything stays at
+// opacity 0, so the user sees a black screen even though the DOM has content.
+notDefinedAnywhere();
+document.getElementById('app').classList.add('revealed');
+</script>
+</body></html>

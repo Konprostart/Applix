@@ -1,0 +1,12 @@
+{
+  "name": "applix-e2e",
+  "private": true,
+  "description": "Runtime harness for Applix generated apps (no Flutter or emulator needed).",
+  "scripts": {
+    "test": "node run-all.js",
+    "harness": "node harness.js"
+  },
+  "dependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

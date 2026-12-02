@@ -141,11 +141,51 @@ class ApkBuildControlTest {
     }
 
     @Test
+    fun theRuntimeGuardRunsBeforeTheFirstAppScript() {
+        val jsFile = File("../../assets/applix-runtime.js").takeIf { it.exists() }
+            ?: File("src/container_app/assets/applix-runtime.js")
+        val js = jsFile.readText()
+        assertTrue("the runtime guard does not build window.iappyx", js.contains("window.iappyx"))
+        assertTrue("the runtime guard does not report errors", js.contains("__applixRuntime"))
+
+        val guard = AppGenerator.wrapRuntimeGuard(js)
+        val html = "<html><head lang=\"en\"><title>T</title></head>" +
+            "<body><div id=\"app\"></div><script>iappyx.load('x');</script></body></html>"
+        val out = AppGenerator.applyUiKit(html, "", guard)
+
+        assertTrue("the runtime guard was not injected", out.contains("id=\"applix-runtime\""))
+        assertTrue(
+            "the runtime guard is not inside <head>",
+            out.indexOf("applix-runtime") < out.indexOf("</head>")
+        )
+        assertTrue(
+            "the runtime guard must run before the first app script",
+            out.indexOf("applix-runtime") < out.indexOf("iappyx.load")
+        )
+        // <head lang="en"> must not push the block in front of <html>.
+        assertTrue(
+            "the runtime guard landed before <html>",
+            out.indexOf("<html") < out.indexOf("applix-runtime")
+        )
+        assertEquals("the runtime guard was injected twice", out, AppGenerator.applyUiKit(out, "", guard))
+    }
+
+    @Test
     fun aTemplateCanOptOutOfTheUiKit() {
         val cssFile = File("../../assets/applix-ui.css").takeIf { it.exists() }
             ?: File("src/container_app/assets/applix-ui.css")
         val css = cssFile.readText()
         val html = "<html><head><meta name=\"applix-ui\" content=\"off\"></head><body></body></html>"
         assertEquals("the opt out was ignored", html, AppGenerator.applyUiKit(html, css))
+    }
+
+    @Test
+    fun optingOutOfTheUiKitStillKeepsTheRuntimeGuard() {
+        val html = "<html><head><meta name=\"applix-ui\" content=\"off\"></head><body></body></html>"
+        val guard = AppGenerator.wrapRuntimeGuard("/* runtime */")
+        val out = AppGenerator.applyUiKit(html, "<style>.ax-btn{}</style>", guard)
+
+        assertTrue("the runtime guard was dropped by the opt out", out.contains("id=\"applix-runtime\""))
+        assertFalse("the opt out still injected the UI kit", out.contains("applix-ui-kit"))
     }
 }
