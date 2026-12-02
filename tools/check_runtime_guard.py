@@ -38,6 +38,21 @@ REQUIRED_MARKERS = [
     ("applix-runtime-error", "renders a visible failure card"),
     ("hasVisibleContent", "checks that something is really visible"),
     ("isIllegible", "treats unreadable text as a black screen"),
+    # An invisible <body> used to hide the failure card as well, so the user got
+    # a black screen and the diagnostic never reached them.
+    ("rescueVisibility", "un-hides a screen that CSS keeps invisible"),
+    ("installStorage", "replaces web storage that throws on this origin"),
+    ("RESOURCE_TAGS", "reports a failed script/asset load with its URL"),
+    ("document.documentElement || document.body", "attaches the card outside <body>"),
+    ("'opacity', '1', 'important'", "forces the rescued screen visible"),
+]
+
+# The watchdog must keep looking for longer than the first three seconds: a card
+# left on top of a screen that paints at 5s is a permanent false black screen,
+# and a hide that happens at 6s must still be caught.
+REQUIRED_BEHAVIOURS = [
+    ("poll(", "re-checks visibility over time instead of twice"),
+    ("R.origin", "records the document origin for diagnosis"),
 ]
 
 errors: list[str] = []
@@ -60,6 +75,15 @@ pubspec = read(PUBSPEC, "pubspec.yaml")
 for marker, why in REQUIRED_MARKERS:
     if marker not in runtime:
         errors.append(f"applix-runtime.js no longer {why} (missing {marker!r})")
+
+for marker, why in REQUIRED_BEHAVIOURS:
+    if marker not in runtime:
+        errors.append(f"applix-runtime.js no longer {why} (missing {marker!r})")
+
+# Two setTimeout(check, ...) calls were the old watchdog: it stopped looking after
+# three seconds, so a late paint kept the card forever.
+if runtime.count("setTimeout(check") > 0:
+    errors.append("applix-runtime.js is back to the two-shot visibility check")
 
 if "buildBridge()" not in runtime:
     errors.append("applix-runtime.js does not build the bridge namespace itself")

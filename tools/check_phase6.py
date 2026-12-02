@@ -116,6 +116,24 @@ for needle in ("runtime_probe.js", "unhandledrejection", "console.error",
 if prompt.count("This also applies when updating or polishing") != 1:
     errors.append("system_prompt.md has a duplicated update paragraph")
 
+# The black-screen runtime guard is the last line of defence for the most
+# important product bug in this repository, and CI must fail when it regresses.
+# check_runtime_guard.py owns those assertions; run it from here so the
+# `check_*.py` family that CI already executes covers it too.
+_RUNTIME_GUARD = ROOT / "tools/check_runtime_guard.py"
+if _RUNTIME_GUARD.exists():
+    import subprocess
+
+    _result = subprocess.run(
+        [sys.executable, str(_RUNTIME_GUARD)], capture_output=True, text=True
+    )
+    if _result.returncode != 0:
+        errors.append(
+            "runtime guard check failed:\n" + (_result.stderr or _result.stdout).strip()
+        )
+else:
+    errors.append("tools/check_runtime_guard.py is missing")
+
 if errors:
     for error in errors:
         print(f"ERROR: {error}")

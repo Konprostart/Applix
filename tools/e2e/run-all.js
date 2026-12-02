@@ -41,7 +41,9 @@ function collectProjects() {
         html: fs.readFileSync(full, 'utf8'),
         files: {},
         source: 'fixture',
-        expect: 'renders',
+        // Fixtures 06/07 are hidden-by-CSS screens whose reveal script throws:
+        // the guard must rescue them, so they render despite the error.
+        expect: /invisible|hidden/.test(name) ? 'rescued' : 'renders',
       });
     }
   }
@@ -164,9 +166,15 @@ async function main() {
     const restartExpect = { '03-persistent': 'Harness note', '05-bridge': 'Visits: 2' }[project.name];
     const restartOk = !restartExpect ||
       !!(restart && restart.textSample && restart.textSample.includes(restartExpect));
+    // 'rescued': the app's own reveal script throws (so errors are expected),
+    // but the runtime guard must un-hide the screen and show the real UI.
+    // A card, a blank screen or lost accessibility here is a black screen.
+    const rescued = apk.textLength > 0 && !apk.errorCard && !apk.blank;
     const passes = project.expect === 'reports-error'
       ? reports && !apk.silentFailure
-      : apk.ok && preview.ok && flowOk && restartOk;
+      : project.expect === 'rescued'
+        ? rescued && preview.textLength > 0
+        : apk.ok && preview.ok && flowOk && restartOk;
     const row = {
       name: project.name,
       source: project.source,
@@ -231,7 +239,19 @@ async function main() {
 
   if (arg('--json')) console.log(JSON.stringify(rows, null, 2));
   fs.rmSync(tmpRoot, { recursive: true, force: true });
-  process.exit(failures.length ? 1 : 0);
+
+  // The corpus runs whole applications; these cases pin the individual black
+  // screens the runtime guard exists to prevent, with exact timing. They are
+  // part of the same gate: a regression in either one fails the run.
+  let casesOk = true;
+  try {
+    execFileSync(process.execPath, [path.join(__dirname, 'black-screen-cases.js')],
+      { stdio: 'inherit' });
+  } catch (e) {
+    casesOk = false;
+  }
+
+  process.exit(failures.length || !casesOk ? 1 : 0);
 }
 
 main().catch((e) => {

@@ -4,7 +4,7 @@
  * built APK alike (assets/applix-runtime.js -> AppGenerator / PreviewScreen), so
  * the two environments behave the same way.
  *
- * It does three things, and nothing else:
+ * It does five things, and nothing else:
  *
  *   1. Builds `window.iappyx` from the native bridge objects before any app
  *      script runs. ShellActivity used to build it in onPageFinished - after
@@ -13,15 +13,29 @@
  *      got a black screen. Startup is now deterministic: the bridge object is
  *      there on the first line of app code.
  *
- *   2. Records every uncaught error (window.onerror, unhandledrejection,
- *      console.error) in `window.__applixRuntime.errors`, so a failure is
- *      observable instead of silent.
+ *   2. Makes Web storage safe to touch. `localStorage`, `sessionStorage` and
+ *      `indexedDB` throw a SecurityError on an opaque origin (file://) and when
+ *      storage is disabled. A model that writes `localStorage.getItem(...)` at
+ *      the top of its script would therefore die before the first paint. The
+ *      guard installs a working stand-in backed by the native storage bridge,
+ *      so the call always succeeds.
  *
- *   3. Watches the first frames. If nothing on screen is actually visible after
- *      the page settles, it renders a readable error card with the recorded
- *      error instead of leaving the user on a black screen. It is the last
- *      resort: it never runs while the app is drawing, and it removes itself if
- *      the app recovers.
+ *   3. Records every uncaught error, failed script/asset load and rejected
+ *      promise in `window.__applixRuntime.errors`, together with the document
+ *      URL, so a failure is observable and diagnosable instead of silent.
+ *
+ *   4. Rescues an invisible screen. A very common generated layout starts at
+ *      `opacity:0` / `visibility:hidden` / `display:none` and is revealed by
+ *      script; when that script fails, the app is a black screen. The guard
+ *      clears that invisibility (the app's own content then paints) before it
+ *      gives up.
+ *
+ *   5. Watches the first frames. If nothing on screen is visible after the page
+ *      settles - and stays invisible - it renders a readable error card with the
+ *      recorded error instead of leaving the user on a black screen. The card is
+ *      attached to <html>, not <body>, and every property is !important, so an
+ *      invisible <body> can never hide the diagnostic as well. It removes itself
+ *      the moment the app becomes visible, including long after `load`.
  *
  * It never blocks rendering, never waits for a bridge and never hides a real
  * error behind a fake success screen.
@@ -30,13 +44,16 @@
   'use strict';
 
   var R = window.__applixRuntime = window.__applixRuntime || {
-    version: 1,
+    version: 2,
     errors: [],
     ready: false,
     bridgeAtStart: false,
     bridgeReadyAt: 0,
     fatal: false
   };
+  R.version = 2;
+  R.url = String(window.location && window.location.href || '');
+  R.origin = String(window.location && window.location.origin || 'null');
   var MAX_ERRORS = 8;
 
   function record(message, source) {
@@ -142,15 +159,101 @@
     })();
   }
 
-  // ---- 2. Error capture ----------------------------------------------------
+  // ---- 2. Web storage that never throws ------------------------------------
+
+  /**
+   * Returns a Storage-compatible object for [name]. The real one is used when
+   * it works; otherwise a stand-in backed by the native storage bridge (which
+   * survives restarts) takes its place, so app code keeps working instead of
+   * dying on a SecurityError before the first paint.
+   */
+  function installStorage(name) {
+    var real = null;
+    try {
+      real = window[name];
+      if (real && typeof real.getItem === 'function') {
+        // Touching the object is what throws on an opaque origin.
+        real.getItem('__applix_probe__');
+        return;
+      }
+    } catch (e) {
+      record('Web storage "' + name + '" is not available on this origin (' +
+        (e && e.message ? e.message : e) + '); using the native storage bridge.', 'storage');
+    }
+
+    var prefix = '__ax_' + name + '__';
+    var memory = Object.create(null);
+    var shim = {
+      getItem: function (key) {
+        key = String(key);
+        try {
+          if (window.iappyxStorage) {
+            var stored = window.iappyxStorage.load(prefix + key);
+            return stored === null || stored === undefined ? null : String(stored);
+          }
+        } catch (e) {}
+        return key in memory ? memory[key] : null;
+      },
+      setItem: function (key, value) {
+        key = String(key);
+        var text = String(value);
+        memory[key] = text;
+        try {
+          if (window.iappyxStorage) window.iappyxStorage.save(prefix + key, text);
+        } catch (e) {}
+      },
+      removeItem: function (key) {
+        key = String(key);
+        delete memory[key];
+        try {
+          if (window.iappyxStorage) window.iappyxStorage.remove(prefix + key);
+        } catch (e) {}
+      },
+      clear: function () {
+        memory = Object.create(null);
+      },
+      key: function (index) {
+        var keys = Object.keys(memory);
+        return index >= 0 && index < keys.length ? keys[index] : null;
+      }
+    };
+    Object.defineProperty(shim, 'length', {
+      get: function () { return Object.keys(memory).length; }
+    });
+    try {
+      Object.defineProperty(window, name, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: shim
+      });
+    } catch (e) {
+      try { window[name] = shim; } catch (e2) {}
+    }
+  }
+
+  installStorage('localStorage');
+  installStorage('sessionStorage');
+  R.storageReady = true;
+
+  // ---- 3. Error capture ----------------------------------------------------
+
+  var RESOURCE_TAGS = {
+    img: 1, link: 1, source: 1, video: 1, audio: 1, script: 1, iframe: 1, embed: 1, object: 1
+  };
 
   window.addEventListener('error', function (event) {
     try {
-      // A missing image or stylesheet is not a boot failure.
+      // A failed script or asset load arrives as an event whose target is the
+      // element, not the window. It must name the URL: "Script error" with no
+      // source is not a diagnosable failure.
       if (event && event.target && event.target !== window && event.target.tagName) {
         var tag = String(event.target.tagName).toLowerCase();
-        if (tag === 'img' || tag === 'link' || tag === 'source' || tag === 'video' || tag === 'audio') {
-          record('Could not load a resource: ' + (event.target.src || event.target.href || tag), 'resource');
+        if (RESOURCE_TAGS[tag]) {
+          var url = event.target.src || event.target.href || event.target.data || '';
+          var short = url ? String(url).split('/').pop() : tag;
+          record('Could not load ' + tag + ': ' + short, url);
+          R.resourceErrors = (R.resourceErrors || 0) + 1;
           return;
         }
       }
@@ -168,7 +271,7 @@
     } catch (e) {}
   });
 
-  // ---- 3. Visible-content watchdog ----------------------------------------
+  // ---- 4./5. Visibility rescue and watchdog --------------------------------
 
   function styleOf(element) {
     try { return window.getComputedStyle(element); } catch (e) { return null; }
@@ -187,20 +290,21 @@
   /** display / visibility / opacity say the element can be seen. */
   function notCollapsed(style) {
     if (!style) return false;
-    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    if (style.display === 'none' || style.visibility === 'hidden' ||
+        style.visibility === 'collapse') return false;
     if (parseFloat(style.opacity) === 0) return false;
     return true;
   }
 
-  /** display/visibility/opacity of the element or any of its ancestors. */
-  function collapsedInChain(element) {
+  /** The first element in the body -> <html> chain that is hidden. */
+  function hiddenAncestor(element) {
     var node = element;
     var guard = 0;
     while (node && node !== document.documentElement && guard++ < 12) {
-      if (!notCollapsed(styleOf(node))) return true;
+      if (!notCollapsed(styleOf(node))) return node;
       node = node.parentElement;
     }
-    return false;
+    return null;
   }
 
   function parseColor(value) {
@@ -251,13 +355,12 @@
   }
 
   /** True when text exists but cannot be read on its background. */
-  function isIllegible(element, style) {
+  function isIllegible(element) {
     try {
       var fg = foregroundOf(element);
       if (!fg) return false;            // unknown -> assume fine, never false-alarm
       var bg = backgroundBehind(element);
-      var delta = Math.abs(luminance(fg) - luminance(bg));
-      return delta < 0.06;             // dark on dark, or light on light
+      return Math.abs(luminance(fg) - luminance(bg)) < 0.06; // dark on dark, light on light
     } catch (e) {
       return false;
     }
@@ -284,7 +387,7 @@
 
     // Text placed directly in <body> (no wrapper element).
     var bodyStyle = styleOf(body);
-    if (notCollapsed(bodyStyle) && directText(body).length > 0 && !isIllegible(body, bodyStyle)) {
+    if (notCollapsed(bodyStyle) && directText(body).length > 0 && !isIllegible(body)) {
       return true;
     }
 
@@ -303,40 +406,128 @@
       var tag = node.tagName ? node.tagName.toLowerCase() : '';
       if (tag === 'script' || tag === 'style' || tag === 'template' ||
           tag === 'link' || tag === 'head' || tag === 'meta' || tag === 'title') continue;
-      if (collapsedInChain(node)) continue;
+      if (hiddenAncestor(node)) continue;
       if (layout && !hasBox(node)) continue;
-      var style = styleOf(node);
-      if (directText(node).length > 0 && !isIllegible(node, style)) return true;
-      if (VISUAL_TAGS[tag]) return true;
+      if (directText(node).length > 0 && !isIllegible(node)) return true;
+      if (VISUAL_TAGS[tag] && (!layout || hasBox(node))) return true;
     }
     return false;
   }
 
+  /** Clears opacity/visibility/display on one element. Returns true if changed. */
+  function unhide(node) {
+    var style = styleOf(node);
+    if (!style || !node.style) return false;
+    var changed = false;
+    try {
+      if (parseFloat(style.opacity) === 0) {
+        node.style.setProperty('opacity', '1', 'important');
+        changed = true;
+      }
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') {
+        node.style.setProperty('visibility', 'visible', 'important');
+        changed = true;
+      }
+      if (style.display === 'none') {
+        node.style.setProperty('display', 'block', 'important');
+        changed = true;
+      }
+    } catch (e) {}
+    return changed;
+  }
+
+  /** True when the hidden element holds text or controls that would then show. */
+  function holdsContent(element) {
+    try {
+      if (directText(element).length > 0) return true;
+      var nodes = element.getElementsByTagName('*');
+      var limit = Math.min(nodes.length, 400);
+      for (var i = 0; i < limit; i++) {
+        var tag = nodes[i].tagName ? nodes[i].tagName.toLowerCase() : '';
+        if (VISUAL_TAGS[tag]) return true;
+        if (directText(nodes[i]).length > 0) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  /**
+   * Removes the invisibility that hides the app's own content.
+   *
+   * A generated layout that starts at opacity:0 and is revealed by script stays
+   * invisible forever when that script fails. Clearing it is safe: it can only
+   * ever reveal content the app already built. Two shapes are handled - the
+   * body/<html> chain, and the app's own root container (`#app`, `#root`,
+   * `main`, `.ax-page`), which is the most common one in generated markup.
+   * Returns true when something was changed.
+   */
+  function rescueVisibility() {
+    var body = document.body;
+    if (!body) return false;
+    var changed = false;
+    var node = body;
+    var guard = 0;
+    while (node && guard++ < 6) {
+      if (unhide(node)) changed = true;
+      if (node === document.documentElement) break;
+      node = node.parentElement;
+    }
+    // The app's root container, but only when un-hiding it would actually put
+    // something on screen. A deliberate `display:none` screen that is not the
+    // one on show is left alone.
+    try {
+      var roots = document.querySelectorAll('#app,#root,main,.ax-page');
+      for (var i = 0; i < roots.length && i < 8; i++) {
+        var root = roots[i];
+        if (!notCollapsed(styleOf(root)) && holdsContent(root) && unhide(root)) {
+          changed = true;
+        }
+      }
+    } catch (e) {}
+    if (changed) {
+      record('The screen was hidden by CSS (opacity/visibility/display) and has ' +
+        'been made visible so the app can be seen.', 'visibility');
+    }
+    return changed;
+  }
+
   function showFailure() {
-    if (!document.body) return false;
+    var root = document.documentElement || document.body;
+    if (!root) return false;
     if (document.getElementById('applix-runtime-error')) return true;
     var card = document.createElement('div');
     card.id = 'applix-runtime-error';
     card.setAttribute('role', 'alert');
+    // Attached to <html>, every property !important: an invisible <body> must
+    // not be able to hide the diagnostic too.
     card.setAttribute('style',
-      'position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;' +
-      'display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;' +
-      'padding:24px;background:#0d0d1a;color:#fff;' +
-      'font:14px/1.5 system-ui,Roboto,sans-serif;text-align:center');
+      'position:fixed !important;top:0 !important;right:0 !important;' +
+      'bottom:0 !important;left:0 !important;z-index:2147483647 !important;' +
+      'display:flex !important;flex-direction:column !important;gap:10px !important;' +
+      'align-items:center !important;justify-content:center !important;' +
+      'padding:24px !important;margin:0 !important;' +
+      'background:#0d0d1a !important;color:#fff !important;' +
+      'opacity:1 !important;visibility:visible !important;' +
+      'transform:none !important;filter:none !important;' +
+      'font:14px/1.5 system-ui,Roboto,sans-serif !important;text-align:center !important');
     var title = document.createElement('div');
     title.textContent = 'The app did not start';
-    title.setAttribute('style', 'font-weight:600;font-size:17px');
+    title.setAttribute('style', 'font-weight:600 !important;font-size:17px !important;color:#fff !important');
     var detail = document.createElement('div');
     var first = R.errors.length ? R.errors[0] : 'Nothing was rendered on the screen.';
     detail.textContent = first;
-    detail.setAttribute('style', 'opacity:.7;font-size:12px;max-width:32em;word-break:break-word');
+    detail.setAttribute('style',
+      'opacity:.7 !important;font-size:12px !important;max-width:32em !important;' +
+      'word-break:break-word !important;color:#fff !important');
     var hint = document.createElement('div');
     hint.textContent = 'Rebuild the app, or open it in the editor to fix the script.';
-    hint.setAttribute('style', 'opacity:.45;font-size:12px;max-width:32em');
+    hint.setAttribute('style',
+      'opacity:.45 !important;font-size:12px !important;max-width:32em !important;color:#fff !important');
     var retry = document.createElement('button');
     retry.textContent = 'Reload';
-    retry.setAttribute('style', 'margin-top:8px;padding:10px 18px;border-radius:10px;border:0;' +
-      'background:#4f8cff;color:#fff;font:inherit');
+    retry.setAttribute('style',
+      'margin-top:8px !important;padding:10px 18px !important;border-radius:10px !important;' +
+      'border:0 !important;background:#4f8cff !important;color:#fff !important;font:inherit !important');
     retry.addEventListener('click', function () {
       try { location.reload(); } catch (e) {}
     });
@@ -344,42 +535,96 @@
     card.appendChild(detail);
     card.appendChild(hint);
     card.appendChild(retry);
-    document.body.appendChild(card);
+    root.appendChild(card);
     R.fatal = true;
     return true;
   }
 
+  function removeFailure() {
+    var stale = document.getElementById('applix-runtime-error');
+    if (stale && stale.parentNode) {
+      stale.parentNode.removeChild(stale);
+      R.fatal = false;
+      return true;
+    }
+    return false;
+  }
+
+  /** Removes the card as soon as the app really draws something. */
+  function checkVisible() {
+    if (hasVisibleContent()) {
+      removeFailure();
+      return true;
+    }
+    return false;
+  }
+
+  var settled = false;
+  var finished = false;
+  var polls = 0;
+
+  /**
+   * Keeps looking. Two rounds were not enough: an app that paints after the
+   * third second used to keep the failure card on top of a working screen
+   * forever, and an app that hid itself later used to keep a black screen.
+   * A slow start is normal; a permanent black screen is not.
+   */
+  function poll() {
+    if (finished) return;
+    polls++;
+    if (checkVisible()) {
+      // Something is on screen. Keep one cheap guard against a late hide for a
+      // few more rounds, then stop touching the DOM entirely.
+      if (polls > 8) { finished = true; return; }
+      try { setTimeout(poll, 1000); } catch (e) {}
+      return;
+    }
+    // Nothing is visible. Clear the CSS that hides the app's own markup first:
+    // that is a far better outcome than a diagnostic card.
+    var rescued = rescueVisibility();
+    if (rescued && checkVisible()) {
+      try { setTimeout(poll, 1000); } catch (e) {}
+      return;
+    }
+    showFailure();
+    if (polls < 20) {
+      try { setTimeout(poll, 1000); } catch (e) {}
+    }
+  }
+
   function settle() {
+    if (settled) return;
+    settled = true;
     R.ready = true;
-    var check = function () {
-      try {
-        if (hasVisibleContent()) {
-          var stale = document.getElementById('applix-runtime-error');
-          if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
-          R.fatal = false;
-          return;
-        }
-        showFailure();
-      } catch (e) {
-        record('Runtime guard failed: ' + (e && e.message ? e.message : e), 'runtime');
-      }
-    };
-    // Two looks: the first gives a slow first paint time to finish, the second
-    // removes a card that turned out to be premature and catches a black screen
-    // that appeared later. A permanent black screen never survives.
-    setTimeout(check, 1000);
-    setTimeout(check, 3000);
+    // 400ms lets a synchronous first paint finish; then every second for 20s.
+    try { setTimeout(poll, 400); } catch (e) { poll(); }
   }
 
   if (document.readyState === 'complete') {
     setTimeout(settle, 0);
-  } else if (document.readyState === 'interactive') {
-    window.addEventListener('load', function () { setTimeout(settle, 0); });
   } else {
     window.addEventListener('load', function () { setTimeout(settle, 0); });
     document.addEventListener('DOMContentLoaded', function () { R.domReady = true; });
   }
-  window.addEventListener('DOMContentLoaded', function () { R.domReady = true; });
+  window.addEventListener('domcontentloaded', function () { R.domReady = true; });
   R.loaded = false;
   window.addEventListener('load', function () { R.loaded = true; });
+
+  // A DOM change is the strongest signal that the app started drawing; react to
+  // it immediately instead of waiting for the next poll.
+  try {
+    if (window.MutationObserver && document.documentElement) {
+      var observer = new window.MutationObserver(function () {
+        if (finished) return;
+        if (checkVisible() && polls > 1) {
+          // Keep polling a little so a later hide is still caught.
+        }
+      });
+      observer.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true
+      });
+    }
+  } catch (e) {}
+
+  R.check = checkVisible;
 })();

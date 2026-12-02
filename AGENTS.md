@@ -67,7 +67,37 @@ node tools/e2e/run-all.js           # preview vs APK runtime, black screens
 
 The last one is the guard for the most important product bug in this project:
 **generated apps must never open to a black screen, and the preview must behave
-the same as the installed APK.**
+the same as the installed APK.** It runs the whole corpus plus
+`tools/e2e/black-screen-cases.js`, which pins the individual black-screen shapes
+with exact timing. When you change `assets/applix-runtime.js`, prove the cases
+still bite:
+
+```bash
+APPLIX_GUARD=<old-guard.js> node tools/e2e/black-screen-cases.js   # must FAIL
+node tools/e2e/black-screen-cases.js                               # must PASS
+```
+
+### The shipped templates are binaries - keep them in step with the source
+
+`src/container_app/assets/shell_template*.apk` are build outputs committed to the
+repo. CI rebuilds them before packaging, but a local `./build.sh` ships whatever
+is committed. They were once two days stale: the shells had moved to the secure
+`WebViewAssetLoader` origin while the committed binaries still served the app
+from `file://`, where ES modules, same-origin `fetch`, IndexedDB and
+`localStorage` all fail - a black screen that the preview never reproduced.
+
+After touching `src/shell_apk/`, `src/shell_apk_web/`, or the version:
+
+```bash
+cd src/shell_apk     && gradle --no-daemon --max-workers=2 assembleRelease
+cd src/shell_apk_web && gradle --no-daemon --max-workers=2 assembleRelease
+cp src/shell_apk/app/build/outputs/apk/release/app-release.apk \
+   src/container_app/assets/shell_template.apk
+cp src/shell_apk_web/app/build/outputs/apk/release/app-release.apk \
+   src/container_app/assets/shell_template_web.apk
+python3 tools/check_asset_loader.py   # fails on source/binary drift
+python3 tools/check_placeholders.py
+```
 
 ## 5. Preserve existing work
 

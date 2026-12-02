@@ -10,6 +10,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.16] - 2026-12-02
+
+This release finishes the black-screen work. 0.9.15 made the bridge available
+before the first script, which fixed one cause. It did not fix the outcome: the
+failure card introduced in that release is a child of `<body>`, so any app whose
+body (or app root) is left invisible by CSS hid the diagnostic as well - the user
+saw a completely black screen, and nothing anywhere reported it.
+
+### Fixed
+- **The failure card could be invisible, which is the same black screen.** It is
+  now attached to `<html>` instead of `<body>`, and every one of its properties is
+  `!important`, so an `opacity: 0` / `visibility: hidden` / `display: none` body
+  can no longer hide the only thing that explains the failure.
+- **A screen hidden only by CSS is now rescued instead of reported.** Generated
+  layouts that start at `opacity: 0` and are revealed by script stay invisible
+  forever when that script throws. The runtime guard now clears that invisibility
+  on the body/`<html>` chain **and** on the app root (`#app`, `#root`, `main`,
+  `.ax-page`) - but only when doing so actually reveals content the app already
+  built, and it records why in `__applixRuntime.errors`. The user sees the app
+  instead of a diagnostic about the app.
+- **The watchdog gave up after three seconds.** It checked visibility twice
+  (at 1s and 3s) and never again, so an app that painted at 5s kept the failure
+  card on top of a working screen forever. It now polls until the app is visible
+  and removes the card the moment content appears, driven by a `MutationObserver`
+  as well as a timer, then stops touching the DOM.
+- **Web storage that throws killed the app before the first paint.**
+  `localStorage` / `sessionStorage` raise a `SecurityError` on an opaque origin
+  and when storage is disabled; a model that calls `localStorage.getItem()` on its
+  first line died there. The guard installs a working stand-in backed by the
+  native storage bridge, so the call succeeds and the data still survives a
+  restart.
+- **A failed `<script src>` was reported as "Script error" with no source.**
+  Failed script/iframe/embed loads are now recorded with their URL, so a missing
+  asset is diagnosable instead of a shrug.
+- **The committed shell templates were stale by two days** - and that is a real
+  black-screen cause for any build that did not go through CI. `assets/
+  shell_template.apk` and `shell_template_web.apk` were built on 2026-10-19, but
+  the shells were switched to the secure `WebViewAssetLoader` origin on
+  2026-10-21. The shipped binaries therefore served the app from
+  `file:///android_asset/app/index.html`, an opaque origin where ES modules, the
+  same-origin `fetch()` used by multi-file projects, IndexedDB and `localStorage`
+  all fail - while the preview, which runs on a loopback HTTP origin, kept
+  working. Both templates are rebuilt from the current source and committed.
+- **`tools/check_asset_loader.py` only ever checked the source.** It now reads
+  the `classes.dex` of both committed templates and fails when they do not carry
+  the secure origin, or when they still contain the legacy `file://` app URL. The
+  source/binary drift that caused the stale templates cannot pass unnoticed
+  again.
+
+### Changed
+- **The system prompt described a runtime that does not exist.** It told the model
+  that generated apps load from `file://` and that `fetch` therefore cannot work
+  at all, so apps avoided perfectly good same-origin loading; it also kept the
+  old "wait for bridge init" rule, which is precisely the pattern that produced
+  black screens. The prompt (and `SPEC.md`) now describe the real secure origin,
+  distinguish same-origin from cross-origin requests, and say plainly that
+  `iappyx` exists before the first script and must never be waited for.
+- `tools/check_phase6.py` now runs `tools/check_runtime_guard.py`, so the guard
+  contract is enforced by the `check_*.py` family CI already executes.
+
+### Added
+- `tools/e2e/black-screen-cases.js` - 14 assertions with exact timing for the
+  five failure shapes above (hidden `#app`, hidden body, nothing rendered at all,
+  a late paint, storage that throws). Run it against an older guard with
+  `APPLIX_GUARD=<file>`: the 0.9.15 guard fails 11 of the 14.
+- `tools/e2e/fixtures/06-invisible-body.html` and `07-invisible-root.html`, plus
+  a `rescued` expectation in `tools/e2e/run-all.js`: a fixture that is hidden by
+  CSS must render its real content, not a card and not a blank screen.
+
 ## [0.9.15] - 2026-12-02
 
 ### Fixed

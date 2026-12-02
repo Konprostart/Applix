@@ -71,9 +71,12 @@ Every app must show real content on the first paint, without waiting for anythin
   run: render first, enhance afterwards.
 - The platform installs a runtime guard that runs before your first script. It records
   every uncaught error and, if nothing on screen is visible after the page settles, it
-  replaces the black screen with "The app did not start" plus the real error. It is the
-  last resort, not a substitute for the rules above: a screen whose text is the same
-  colour as its background, or that is stuck at `opacity: 0`, counts as a black screen.
+  replaces the black screen with "The app did not start" plus the real error. It first clears CSS that hides
+  the whole screen (`opacity: 0`, `visibility: hidden`, `display: none` on the body
+  or on the app root) so the app you already built becomes visible; only if there
+  is still nothing to see does it show the card. It is the last resort, not a
+  substitute for the rules above: a screen whose text is the same colour as its
+  background, or that is stuck at `opacity: 0`, counts as a black screen.
 - **Zero tolerance for module syntax in your output.** Never write the words `export`
   or `import` anywhere (`Uncaught SyntaxError: Unexpected token 'export'` kills every
   button). Declare functions and state at top level or inside an IIFE, attach what
@@ -244,15 +247,15 @@ When `pickFile` returns a `content://` URI, pass it directly to other bridges (`
 ## Common mistakes
 - `rotate(heading)` for compass → use `rotate(-heading)` to point north
 - `navigator.geolocation` → use `iappyx.location.getLocation()` (navigator API is blocked)
-- Not waiting for bridge init → always use the bridge init pattern before calling any `iappyx.*` method
+- Waiting for "bridge init" → `window.iappyx` already exists before your first line of script, in the preview and in the built app. Call it directly. Never gate the first render behind a readiness poll, a `setInterval` or a retry loop: when that loop never runs, the user gets a black screen. Wrap startup in one `try/catch` that renders a visible error card instead.
 - Sync bridges returning JSON (`listFiles()`, `listAssets()`, `sqlite.query()`, `sqlite.open()`, `trigger.list()`, `intent.listInstalledApps()`, etc.) return **strings**, not objects — always wrap with `JSON.parse()`. Without it, you iterate characters, not data.
 - Bridge methods expecting port numbers or status codes (`udp.open`, `udp.send`, `tcp.open`, `httpServer.start`, `httpServer.respond`) take **String** parameters in Java. Always pass as strings: `udp.open('5005', cb)` not `udp.open(5005, cb)`. Numeric values may arrive as null and silently fail.
 
 ## Do NOT use
-- `fetch()` / `XMLHttpRequest` for ANY external network request — RSS feeds, REST/JSON APIs, scraping, CDN downloads, peer LAN URLs, anything not a same-origin asset or `data:` / `blob:` URL. Use `iappyx.httpClient.request()` instead. Generated apps load from `file:///android_asset/app/index.html`, and `file://` cannot make cross-origin requests at all (no CORS-permissive server can rescue it). The bridge is a native HTTP call that bypasses this entirely. There is no "trusted CDN" carve-out — always use the bridge.
+- `fetch()` / `XMLHttpRequest` for ANY external network request — RSS feeds, REST/JSON APIs, scraping, CDN downloads, peer LAN URLs, anything not a same-origin asset or `data:` / `blob:` URL. Use `iappyx.httpClient.request()` instead. Generated apps are served from `https://appassets.androidplatform.net/assets/app/index.html`, so `fetch('./style.css')`, `fetch('./data.json')` and ES modules DO work for your own files; what still fails is any cross-origin host (a CDN, an API, a LAN peer), because it has to send CORS headers. The bridge is a native HTTP call that bypasses that entirely. There is no "trusted CDN" carve-out — always use the bridge.
 - `navigator.geolocation` — use `iappyx.location.*`
 - `Notification` Web API — use `iappyx.notification.*`
-- bare `WebSocket` — sockets to external services need `iappyx.tcp.*` or `iappyx.httpClient.*` polling; WebSocket is also blocked from `file://` origin
+- bare `WebSocket` — sockets to external services need `iappyx.tcp.*` or `iappyx.httpClient.*` polling; a WebSocket to a third-party host is cross-origin and will be refused
 - `await` on bridge calls — `iappyx.*` methods are NOT Promises, they are Java bridge aliases. Awaiting them silently hangs forever. Always use the cbId callback pattern: `iappyx.foo.bar(args, 'cb')` paired with `window._iappyxCb.cb = function(res){…}`.
 - `localStorage`/`sessionStorage`/IndexedDB — these now persist across restarts, but keep
   them for bulky cached data only. Small settings belong in `iappyx.save()`, secrets in
@@ -479,7 +482,7 @@ if (!iappyx.secure.isAvailable()) { /* show a clear error state */ }
 ```
 
 ### Caching external JS libraries (offline-capable CDN pattern)
-Apps that need large JS libraries (pdf-lib, chart.js, etc.) can download once and cache. **Use `iappyx.httpClient.request()` — NEVER `fetch()`. Generated apps load from `file://`, where fetch cannot make cross-origin requests at all and your CDN download will silently fail forever.**
+Apps that need large JS libraries (pdf-lib, chart.js, etc.) can download once and cache. **Use `iappyx.httpClient.request()` — NEVER `fetch()` for a CDN or a remote host. The app is served from `https://appassets.androidplatform.net`, a real origin, so your own files fetch fine, but a cross-origin script/CDN fetch is blocked by CORS and fails silently.**
 
 ```javascript
 function runScript(code){var s=document.createElement('script');s.textContent=code;document.head.appendChild(s);}
@@ -785,7 +788,7 @@ JS must call `respond()` or `respondFile()` within 30s or the request times out 
 `iappyx.wifiDirect.getConnectionInfo(cbId)` → `{connected, isGroupOwner, groupOwnerAddress}`
 `iappyx.wifiDirect.onConnectionChanged('window.onConn')` — persistent callback for connection state changes:
   `{connected:true, isGroupOwner:bool, groupOwnerAddress:"192.168.49.1"}` or `{connected:false}`
-Combine with HTTP Server bridge for file transfer: group owner starts server, client uses `iappyx.httpClient.request()` (NOT fetch — peer URLs are cross-origin from `file://` and fetch is blocked).
+Combine with HTTP Server bridge for file transfer: group owner starts server, client uses `iappyx.httpClient.request()` (NOT fetch — a LAN peer URL is cross-origin and fetch is blocked).
 
 ### HTTP Client (async — native requests with self-signed cert support)
 Use this instead of `fetch()` when connecting to devices/servers with self-signed certificates.
@@ -927,7 +930,7 @@ Never shadow window globals: `history`, `location`, `name`, `status`, `event`, `
 Also avoid `window.onMessage`, `window.onData`, `window.onError` as callback names — some bridges use these internally. Prefix your callbacks: `window.onMyAppData`, `window.onSensorUpdate`, etc.
 
 ## Critical rules
-1. ALWAYS use bridge init pattern — `iappyx` is undefined before injection
+1. Call `iappyx.*` directly — the bridge exists before your first script, so there is no init/polling pattern (gating the first render on one is the classic black screen)
 2. Handle empty state in every render ("No items yet")
 3. Clean up timers (clearInterval) — no orphaned intervals. Also stop push-model listeners (sensors, BLE scan, location watch, UDP receive) when leaving a view or switching tabs — they keep firing into stale UI otherwise.
 4. Save data immediately on every mutation — no save buttons

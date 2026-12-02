@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0B0B12">
+<title>Inventory</title>
+<style>
+  :root { color-scheme: dark; }
+  /* The shape behind this fixture: a real, complete screen that starts hidden
+     and is revealed by script. When that script fails the app is a black screen
+     and the built-in failure card used to be hidden by the same rule. */
+  body { background: #0B0B12; color: #F2F3F7; font-family: system-ui, Roboto, sans-serif;
+         margin: 0; opacity: 0; }
+  body.loaded { opacity: 1; }
+  .top { padding: 16px; border-bottom: 1px solid #232333; }
+  .row { padding: 12px 16px; border-bottom: 1px solid #1E1E2C; }
+</style>
+</head>
+<body>
+<div class="top"><h1>Inventory</h1><p>3 items in stock</p></div>
+<div class="row">Cable — 12</div>
+<div class="row">Adapter — 4</div>
+<div class="row">Battery — 7</div>
+<script>
+  // A realistic generator mistake: the page is revealed only after an init step
+  // that can throw. `buildRows` lives in a second file the model forgot to ship,
+  // so this throws, nothing ever removes `opacity: 0`, and the whole app -
+  // including the built-in failure card, which used to be a child of <body> -
+  // is invisible: a completely black screen with no diagnostic.
+  (function () {
+    iappyx.load('inventory');
+    buildRows(document.querySelectorAll('.row'));
+    document.body.classList.add('loaded');
+  })();
+</script>
+</body>
+</html>
