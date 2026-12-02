@@ -5,7 +5,8 @@ Fails when the kit drifts from what the prompt promises or stops being shipped
 into built apps:
   * assets/applix-ui.css and assets/applix-ui.js exist and are non-trivial
   * the CSS defines the documented components (tabs, bottom nav, tables, ...)
-  * the JS is a self-contained ES module exporting the documented functions
+  * the JS is a self-contained classic script exposing the documented functions
+  * the prompt, the JS exports and UiAuditor.kitApi list the same helpers
   * pubspec.yaml bundles both files
   * AppGenerator reads both and adds them to the app root
   * system_prompt.md documents the module and the imports
@@ -33,9 +34,10 @@ REQUIRED_CSS = [
     ".ax-donut", ".ax-stat-row",
 ]
 REQUIRED_JS = [
-    "UI_KIT_VERSION", "toast", "openSheet", "confirmDialog",
-    "mountTabs", "mountBottomNav", "mountSegmented", "stagger",
-    "icon", "mountIcons", "sparkline", "barChart", "donut",
+    "UI_KIT_VERSION", "toast", "showError", "openSheet", "closeAllSheets",
+    "hasOpenSheet", "confirmDialog", "mountTabs", "mountBottomNav",
+    "mountSegmented", "stagger", "icon", "mountIcons", "sparkline", "barChart",
+    "donut",
 ]
 
 errors: list[str] = []
@@ -96,6 +98,39 @@ for needle in ("applix-ui.js", "applix-ui.css", "mountBottomNav", "mountTabs",
                "mountIcons", ".ax-select"):
     if needle not in prompt:
         errors.append(f"system_prompt.md does not document {needle}")
+
+# The exported surface, the prompt and UiAuditor.kitApi must be one list. A
+# helper the model is told about but the kit does not export is a
+# "closeAllSheets is not defined" bug waiting to happen.
+export_block = re.search(r"window\.AppliX\s*=\s*\{([\s\S]*?)\};", js)
+if not export_block:
+    errors.append("applix-ui.js has no window.AppliX = { ... } export block")
+    exported = set()
+else:
+    exported = {
+        name for name in re.findall(
+            r"^\s*([A-Za-z_$][\w$]*)\s*(?=[:,])", export_block.group(1), re.M)
+        if name != "version"
+    }
+
+auditor = ROOT / "src/container_app/lib/services/ui_auditor.dart"
+auditor_text = read(auditor, "UiAuditor")
+kit_api_block = re.search(r"kitApi\s*=\s*<String>\{([\s\S]*?)\};", auditor_text)
+if not kit_api_block:
+    errors.append("ui_auditor.dart has no kitApi set")
+    declared = set()
+else:
+    declared = set(re.findall(r"'([A-Za-z_$][\w$]*)'", kit_api_block.group(1)))
+
+for name in sorted(exported - declared):
+    errors.append(f"UiAuditor.kitApi is missing {name} (exported by the kit)")
+for name in sorted(declared - exported):
+    errors.append(f"UiAuditor.kitApi lists {name}, which the kit does not export")
+for name in sorted(exported):
+    if not re.search(rf"\bfunction\s+{name}\s*\(", js):
+        errors.append(f"window.AppliX exports {name} but no function {name}() exists")
+    if name not in prompt:
+        errors.append(f"system_prompt.md does not document the {name}() helper")
 
 if errors:
     print("UI kit check failed:", file=sys.stderr)

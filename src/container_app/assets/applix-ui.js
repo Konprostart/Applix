@@ -4,9 +4,15 @@
 // projects use the same widgets:
 //
 //   <script type="module">
-//     import { toast, openSheet, confirmDialog, mountTabs, mountBottomNav,
-//              mountSegmented, stagger } from './applix-ui.js';
+//     import { toast, openSheet, closeAllSheets, confirmDialog, mountTabs,
+//              mountBottomNav, mountSegmented, stagger } from './applix-ui.js';
 //   </script>
+//
+// Loaded with a plain <script src="applix-ui.js"></script> every helper is also
+// a global, so a classic script can call openSheet()/closeAllSheets() directly.
+// The full global surface is listed at the bottom of this file - call nothing
+// that is not on it, and never assume a helper exists because its name sounds
+// plausible.
 //
 // The styles live in applix-ui.css (already inlined by the shell). These
 // helpers only build markup with .ax-* classes, so app CSS can still override
@@ -88,8 +94,19 @@ function openSheet({ title, content, actions = [], dismissible = true, onClose }
         : a.kind === 'secondary' ? ' ax-btn--secondary' : '';
       const b = button(`ax-btn ax-btn--block${kind}`, a.label || 'OK');
       b.addEventListener('click', () => {
-        a.onClick?.();
-        if (a.close !== false) close();
+        // The sheet must close even when the action handler fails. Before this
+        // guard, one throwing handler - or a call to a helper that does not
+        // exist, which is exactly what "closeAllSheets is not defined" was -
+        // skipped close() and left the overlay covering the whole app, which
+        // users report as "the screen is stuck". The error is surfaced, never
+        // swallowed.
+        try {
+          a.onClick?.();
+        } catch (err) {
+          showError(err && err.message ? err.message : String(err));
+        } finally {
+          if (a.close !== false) close();
+        }
       });
       row.appendChild(b);
     }
@@ -97,13 +114,22 @@ function openSheet({ title, content, actions = [], dismissible = true, onClose }
   }
 
   backdrop.appendChild(sheet);
-  document.body.appendChild(backdrop);
-  requestAnimationFrame(() => backdrop.classList.add('ax-sheet-backdrop--show'));
+  (document.body || document.documentElement).appendChild(backdrop);
+  // The frame delay is what lets the entrance transition run. If the sheet is
+  // closed before that frame, do not add the class back to a closing node.
+  requestAnimationFrame(() => {
+    if (!closed) backdrop.classList.add('ax-sheet-backdrop--show');
+  });
 
   let closed = false;
   function close() {
     if (closed) return;
     closed = true;
+    const at = openSheets.indexOf(close);
+    if (at >= 0) openSheets.splice(at, 1);
+    // Tell closeAllSheets() and hasOpenSheet() that this node is already on its
+    // way out, so it is neither swept twice nor reported as still open.
+    if (backdrop.dataset) backdrop.dataset.axClosing = '1';
     document.removeEventListener('keydown', onKey);
     backdrop.classList.remove('ax-sheet-backdrop--show');
     setTimeout(() => backdrop.remove(), 240);
@@ -118,7 +144,84 @@ function openSheet({ title, content, actions = [], dismissible = true, onClose }
     });
     document.addEventListener('keydown', onKey);
   }
+  openSheets.push(close);
   return { close, sheet };
+}
+
+/**
+ * Sheets opened through openSheet() and not yet closed. `closeAllSheets()` is
+ * the documented way to dismiss every layer - for example after saving a form,
+ * when switching screens, or from a sheet's own action handler.
+ */
+const openSheets = [];
+
+/**
+ * Closes every open sheet and overlay, newest first, and returns how many were
+ * closed. `onClose` callbacks still fire exactly once.
+ *
+ * It also sweeps `.ax-sheet-backdrop` nodes the kit did not create (an app that
+ * builds its own sheet markup) and nodes left behind by an interrupted
+ * transition, so a single call always clears the screen. A throwing onClose
+ * callback cannot keep the remaining layers open.
+ */
+function closeAllSheets() {
+  let count = 0;
+  const pending = openSheets.splice(0).reverse();
+  for (const close of pending) {
+    try {
+      close();
+    } catch (err) {
+      showError(err && err.message ? err.message : String(err));
+    } finally {
+      count++;
+    }
+  }
+  const leftovers = document.querySelectorAll('.ax-sheet-backdrop');
+  for (const node of leftovers) {
+    if (node.dataset && node.dataset.axClosing === '1') continue;
+    // A foreign overlay is app-owned markup: hide it, but never remove it. Apps
+    // commonly reuse one hidden node (`display: none` until opened), and taking
+    // the node out of the document would make that sheet impossible to reopen.
+    if (!isOverlayVisible(node)) continue;
+    // No axClosing marker here: a foreign node can be reopened by the app and
+    // must still be closeable on the next call. Only kit-owned sheets are
+    // registered, so there is nothing to double count.
+    // Apps that show the sheet with an inline display need it cleared; apps that
+    // use the --show class are hidden by removing the class, and clearing their
+    // inline style would only fight their own reopen logic.
+    const inlineDisplay = node.style && node.style.display && node.style.display !== 'none';
+    node.classList.remove('ax-sheet-backdrop--show');
+    if (inlineDisplay) node.style.display = 'none';
+    count++;
+  }
+  return count;
+}
+
+/** True when the node is actually drawn - a hidden reusable sheet is not open. */
+function isOverlayVisible(node) {
+  try {
+    const style = window.getComputedStyle ? window.getComputedStyle(node) : null;
+    if (!style) return true;
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+  } catch (err) {
+    return true;
+  }
+}
+
+/** True when at least one sheet is actually on screen (not mid-close). */
+function hasOpenSheet() {
+  if (openSheets.length > 0) return true;
+  for (const node of document.querySelectorAll('.ax-sheet-backdrop')) {
+    if (node.dataset && node.dataset.axClosing === '1') continue;
+    // Kit sheets are invisible until --show; a foreign sheet is visible as soon
+    // as it is in the document.
+    if (node.classList.contains('ax-sheet-backdrop--js')) {
+      if (node.classList.contains('ax-sheet-backdrop--show')) return true;
+    } else if (isOverlayVisible(node)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Promise<boolean> confirmation built on the sheet. */
@@ -420,6 +523,8 @@ window.AppliX = {
   toast,
   showError,
   openSheet,
+  closeAllSheets,
+  hasOpenSheet,
   confirmDialog,
   mountTabs,
   mountBottomNav,

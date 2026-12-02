@@ -125,8 +125,8 @@ if presets.count("--ax-") < 10:
 
 # Starters: kit themed, modern font, no legacy palette.
 files = sorted(STARTERS.glob("*.html"))
-if len(files) != 8:
-    errors.append(f"expected 8 starter apps, found {len(files)}")
+if len(files) != 9:
+    errors.append(f"expected 9 starter apps, found {len(files)}")
 for path in files:
     html = path.read_text(encoding="utf-8")
     name = path.name

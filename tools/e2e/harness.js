@@ -312,7 +312,7 @@ async function run(opts) {
   let flowResult = null;
   if (opts.flow) {
     try {
-      flowResult = opts.flow(window);
+      flowResult = await opts.flow(window);
     } catch (e) {
       flowResult = { ok: false, detail: 'flow threw: ' + (e && e.message ? e.message : e) };
     }

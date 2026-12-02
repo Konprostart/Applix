@@ -127,6 +127,75 @@ class UiAuditor {
           'Add empty and loading states (.ax-empty, .ax-skeleton) - native apps always have them.'));
     }
 
+    issues.addAll(_undefinedHelpers(html));
+
+    return issues;
+  }
+
+  /// Globals `applix-ui.js` really exposes. Mirrored from the kit and enforced
+  /// by `tools/check_ui_kit.py`, so this list cannot silently drift from it.
+  static const kitApi = <String>{
+    'toast', 'showError', 'openSheet', 'closeAllSheets', 'hasOpenSheet',
+    'confirmDialog', 'mountTabs', 'mountBottomNav', 'mountSegmented',
+    'stagger', 'icon', 'mountIcons', 'sparkline', 'barChart', 'donut',
+  };
+
+  /// Names that look like a kit overlay helper but are not on the API. The
+  /// model invents these ("closeAllSheets", "closeSheets", "showModal") and the
+  /// call throws a ReferenceError inside a click handler, which leaves the
+  /// overlay on screen and the app frozen.
+  static final RegExp _helperShaped = RegExp(
+      r'^(?:close|open|show|hide|dismiss|toggle)(?:All)?'
+      r'(?:Sheet|Sheets|Modal|Modals|Dialog|Dialogs|Overlay|Overlays|Popup|Popups)\w*$');
+  static final RegExp _overlayShaped =
+      RegExp(r'\w*(?:Sheet|Modal|Toast|Dialog|Overlay|Popup)$');
+
+  /// Finds calls to a function that is neither defined in the document nor
+  /// provided by a script the document loads.
+  static List<UiViolation> _undefinedHelpers(String html) {
+    final issues = <UiViolation>[];
+    final loadsKit = RegExp(
+      r'''(?:src|from)\s*=\s*["'][^"']*applix-ui\.js''',
+      caseSensitive: false,
+    ).hasMatch(html);
+
+    final called = <String>{};
+    for (final match in RegExp(r'(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\(').allMatches(html)) {
+      final name = match.group(1);
+      if (name != null) called.add(name);
+    }
+
+    bool definedLocally(String name) {
+      final n = RegExp.escape(name);
+      return RegExp(r'\bfunction\s+' + n + r'\s*\(').hasMatch(html) ||
+          RegExp(r'\b(?:const|let|var)\s+' + n + r'\s*=').hasMatch(html) ||
+          RegExp(r'\bwindow\.' + n + r'\s*=').hasMatch(html) ||
+          RegExp(r'\b' + n + r'\s*=\s*(?:async\s*)?function').hasMatch(html);
+    }
+
+    for (final name in called) {
+      if (definedLocally(name)) continue;
+      if (!loadsKit && kitApi.contains(name)) {
+        issues.add(UiViolation(
+          'kit-not-loaded',
+          'The app calls $name() from the UI kit but never loads it. Add '
+              '<script src="applix-ui.js"></script> in <head> before the script '
+              'that calls it, or stop using the helper.',
+        ));
+        continue;
+      }
+      final looksLikeKit = !kitApi.contains(name) &&
+          (_helperShaped.hasMatch(name) || _overlayShaped.hasMatch(name));
+      if (looksLikeKit) {
+        issues.add(UiViolation(
+          'undefined-helper',
+          'The app calls $name(), which exists nowhere - that is a '
+              'ReferenceError that freezes the screen. The overlay helpers are '
+              'openSheet(), closeAllSheets() and hasOpenSheet(); otherwise '
+              'define function $name() { ... } before the first call.',
+        ));
+      }
+    }
     return issues;
   }
 

@@ -60,6 +60,8 @@ void main() {
         'toast',
         'showError',
         'openSheet',
+        'closeAllSheets',
+        'hasOpenSheet',
         'confirmDialog',
         'mountTabs',
         'mountBottomNav',

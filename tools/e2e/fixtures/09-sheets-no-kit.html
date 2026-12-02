@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0B0B12">
+<title>Sheets without the kit</title>
+<style>
+  body { margin: 0; font-family: system-ui, Roboto, sans-serif; background: #0B0B12; color: #F2F3F7; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  p { color: rgba(242, 243, 247, .66); margin: 0 0 18px; }
+  .ax-btn { min-height: 48px; padding: 0 18px; border: 0; border-radius: 14px; background: #6C8CFF; color: #fff; font: inherit; font-weight: 600; }
+  .ax-sheet-backdrop { position: fixed; inset: 0; display: none; align-items: flex-end; background: rgba(0, 0, 0, .5); z-index: 50; }
+  .ax-sheet-backdrop--show { display: flex; }
+  .ax-sheet { width: 100%; background: #171722; border-radius: 20px 20px 0 0; padding: 20px; }
+  .ax-sheet__title { font-weight: 700; margin-bottom: 8px; }
+  .ax-sheet__body { color: rgba(242, 243, 247, .66); margin-bottom: 16px; }
+</style>
+</head>
+<body>
+<h1>Sheets without the kit</h1>
+<p>This app builds its own overlay markup and closes it with closeAllSheets().
+It never loads applix-ui.js, so the runtime guard has to provide the helper.</p>
+<button class="ax-btn" id="open" type="button">Open sheet</button>
+
+<div class="ax-sheet-backdrop" id="sheet" role="dialog" aria-modal="true">
+  <div class="ax-sheet">
+    <div class="ax-sheet__title">Hand-rolled sheet</div>
+    <div class="ax-sheet__body">Closed by closeAllSheets() and by Escape.</div>
+    <button class="ax-btn" id="close" type="button">Close</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var sheet = document.getElementById('sheet');
+
+  function open() {
+    sheet.classList.add('ax-sheet-backdrop--show');
+  }
+  function closeSheet() {
+    closeAllSheets();
+  }
+
+  document.getElementById('open').addEventListener('click', open);
+  document.getElementById('close').addEventListener('click', closeSheet);
+  sheet.addEventListener('click', function (event) {
+    if (event.target === sheet) closeSheet();
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') closeSheet();
+  });
+})();
+</script>
+</body>
+</html>

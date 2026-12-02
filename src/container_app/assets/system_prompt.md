@@ -367,6 +367,14 @@ once with a classic script tag; the platform exposes its helpers as globals:
 
 - `toast(message, { duration, action: { label, onClick } })` → transient feedback.
 - `openSheet({ title, content, actions, dismissible, onClose })` → returns `{ close, sheet }`.
+  An action's `onClick` runs first and the sheet then closes itself (`close: false` keeps it
+  open). A throwing handler still closes the sheet and shows the error - do not try to
+  work around that yourself.
+- `closeAllSheets()` → closes every open sheet/overlay, newest first, and returns how many
+  it closed. Use it after a save, when switching screens, or from a "Close" action. It is
+  the only correct way to dismiss several layers; there is no `closeAll()` or
+  `closeSheets()`.
+- `hasOpenSheet()` → `true` while any sheet/overlay is on screen.
 - `confirmDialog({ title, message, confirmLabel, cancelLabel, danger })` → `Promise<boolean>`.
 - `mountTabs(container, { tabs, active, onChange })` → `{ setActive }`; `tabs` are `{ id, label }`.
 - `mountBottomNav(container, { items, active, onChange })` → `{ setActive }`; add
@@ -383,9 +391,19 @@ once with a classic script tag; the platform exposes its helpers as globals:
   (or `<script src="../applix-ui.js"></script>` from a nested page). The `app.json`
   manifest lists it as `"uiKit": {"version": 2, "css": "applix-ui.css", "js": "applix-ui.js"}`.
 - The kit has no dependencies and no bridge calls. Its helpers (`toast`, `showError`,
-  `openSheet`, `confirmDialog`, `mountTabs`, `mountBottomNav`, `mountSegmented`,
-  `stagger`, `icon`, `mountIcons`, `sparkline`, `barChart`, `donut`) become globals
-  after that tag, so call them directly; do not import them.
+  `openSheet`, `closeAllSheets`, `hasOpenSheet`, `confirmDialog`, `mountTabs`,
+  `mountBottomNav`, `mountSegmented`, `stagger`, `icon`, `mountIcons`, `sparkline`,
+  `barChart`, `donut`) become globals after that tag, so call them directly; do not import
+  them.
+
+**Never call a function that does not exist.** A `ReferenceError` in a click handler
+leaves the screen frozen and is the single most common way a generated app breaks. The
+list above is the complete kit API: `closeAllSheets` exists, `closeAll`, `closeSheets`,
+`closeModal`, `hideSheet` and `dismissSheet` do not. If you need behaviour that is not in
+the list, define `function yourName() { ... }` in the same script before any code calls
+it, or write the DOM code inline. The same rule applies to your own helpers: define a
+function exactly once, before the handler that uses it, and keep the name consistent -
+every call site must match the definition character for character.
 
 **Rules**
 - Use these classes for the whole layout. Add custom CSS only for what they do not cover.

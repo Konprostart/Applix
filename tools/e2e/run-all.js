@@ -122,6 +122,14 @@ function normalizeAll(projects) {
 }
 
 async function main() {
+  // The kit's own overlay API, tested without the runtime guard's fallback.
+  // Without this, removing closeAllSheets() from the kit would be masked by the
+  // guard backfill and no app-level test would notice.
+  execFileSync(process.execPath, [path.join(__dirname, 'kit-sheets.js')], {
+    stdio: 'inherit',
+    cwd: REPO,
+  });
+
   const projects = collectProjects();
   if (!projects.length) {
     console.error('no projects found');
@@ -163,7 +171,11 @@ async function main() {
     const reports = apk.errorCard && !!(apk.errorMessage || '').length > 0;
     const flowOk = !flow || (preview.flow && preview.flow.ok && apk.flow && apk.flow.ok);
     // After a restart the app must read back what it saved.
-    const restartExpect = { '03-persistent': 'Harness note', '05-bridge': 'Visits: 2' }[project.name];
+    const restartExpect = {
+      '03-persistent': 'Harness note',
+      '05-bridge': 'Visits: 2',
+      'starter/expensetracker': 'Coffee',
+    }[project.name];
     const restartOk = !restartExpect ||
       !!(restart && restart.textSample && restart.textSample.includes(restartExpect));
     // 'rescued': the app's own reveal script throws (so errors are expected),

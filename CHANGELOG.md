@@ -10,6 +10,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.17] - 2026-12-02
+
+A generated Expense Tracker failed in real use with
+`Uncaught ReferenceError: closeAllSheets is not defined`, and the error came from
+the UI kit itself: the kit owned the sheet markup but never offered a way to
+close more than one sheet, so models wrote the obvious helper name and the click
+handler died. Two further defects turned that one missing function into a frozen
+screen.
+
+### Fixed
+- **`closeAllSheets()` did not exist.** The kit shipped `openSheet()` (which
+  returns a single `close`) and nothing else, while generated apps routinely need
+  to dismiss every layer - after a save, when switching screens, from a "Close"
+  action. The call was a `ReferenceError`, which meant the sheet never closed and
+  the app looked frozen. The kit now exports `closeAllSheets()` (returns the
+  number closed, fires each `onClose` exactly once, newest sheet first) and
+  `hasOpenSheet()`. It also sweeps `.ax-sheet-backdrop` nodes the kit did not
+  create, so hand-written overlays close too.
+- **A throwing sheet action left the overlay on screen.** The action handler ran
+  `onClick()` and then `close()`; if the handler threw, `close()` never ran and
+  the sheet covered the app forever. It now runs in `try/finally`: the sheet
+  always closes and the error is surfaced with `showError()`, never swallowed.
+- **`closeAllSheets()` counted closed sheets twice.** `close()` now marks the
+  backdrop `data-ax-closing`, so the foreign-overlay sweep skips nodes that are
+  already animating out. `hasOpenSheet()` ignores those nodes instead of
+  reporting a closing sheet as open.
+- **A sheet closed before its first animation frame came back.** The entrance
+  frame now checks the sheet's closed flag before adding `--show`, so a fast
+  close cannot leave a visible overlay behind.
+- **Nothing validated generated JavaScript for invented helpers.** `UiAuditor`
+  now reports `undefined-helper` for calls to names that only look like kit
+  helpers (`closeSheets`, `showModal`, `closeAll`, ...) and `kit-not-loaded` when
+  an app calls a kit global without loading `applix-ui.js`. Both feed the
+  existing polish pass, so the model fixes the code instead of shipping it.
+
+### Added
+- **A runtime safety net for apps that do not load the kit.** The runtime guard
+  now installs a real `closeAllSheets()` / `hasOpenSheet()` implementation over
+  the DOM when the kit has not provided one. It is a working implementation, not
+  a stub, it steps aside when the kit loads, and it stays narrow: every other
+  undefined function still throws and is reported.
+- `tools/e2e/kit-sheets.js` - loads `applix-ui.js` on its own and fails if the
+  kit stops exporting the overlay API or if a throwing action leaves a sheet
+  open. Run against the pre-0.9.17 kit with `APPLIX_KIT=<file>`: it fails six
+  assertions. `run-all.js` runs it first, so CI covers it.
+- `tools/e2e/fixtures/09-sheets-no-kit.html` - an app with hand-written overlay
+  markup and no kit, pinning the guard fallback in preview and APK mode.
+- **New starter: Expense Tracker.** Budget, categories, search, donut chart,
+  light/dark mode and native-backed persistence, built from the kit. It is the
+  regression app for this release: its Save action calls `closeAllSheets()`, and
+  `tools/e2e/flows.js` drives it through Save, Escape, backdrop tap, settings,
+  theme and search in both preview and APK mode, then restarts it to prove the
+  saved expense survived.
+
+### Changed
+- The system prompt documents the exact overlay API and says plainly that a
+  function not in the list does not exist; the kit's export list, the prompt and
+  `UiAuditor.kitApi` are now checked against each other by
+  `tools/check_ui_kit.py`.
+- `tools/e2e/harness.js` awaits async flows, so a test can observe the 240 ms
+  sheet close animation instead of guessing from a synchronous snapshot. Before
+  this, the flow above reported success even when the sheet never closed.
+
 ## [0.9.16] - 2026-12-02
 
 This release finishes the black-screen work. 0.9.15 made the bridge available

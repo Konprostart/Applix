@@ -103,6 +103,117 @@ const flows = {
       detail: `fetch data.json -> "${title.textContent}" (${items.children.length} items)`,
     };
   },
+
+  // The "closeAllSheets is not defined" bug: a sheet must close from its own
+  // action, from Escape and from a backdrop tap, and the data it saved must
+  // survive. Before the kit exposed closeAllSheets(), the Save handler threw a
+  // ReferenceError, the overlay stayed on screen and the app looked frozen.
+  // Flows may be async: the harness awaits them, so the 240ms close animation
+  // is observable instead of guessed.
+  'starter/expensetracker': async function (window) {
+    const doc = window.document;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const backdrops = () => doc.querySelectorAll('.ax-sheet-backdrop');
+    const onScreen = () => !!doc.querySelector('.ax-sheet-backdrop--show');
+    const action = (label) => [...doc.querySelectorAll('.ax-sheet__actions button')]
+      .find((b) => label.test(b.textContent || ''));
+    const steps = [];
+
+    click(window, '#add-expense');
+    await sleep(40);
+    if (!backdrops().length || !onScreen()) {
+      return { ok: false, detail: 'add sheet never became visible' };
+    }
+    // An invalid save must keep the form open and say why - a sheet that
+    // closes on a validation error throws the user's input away.
+    const blankSave = action(/save/i);
+    blankSave.click();
+    await sleep(40);
+    const stayedOpen = backdrops().length === 1 && onScreen();
+    const errorShown = !!doc.querySelector('.ax-toast');
+    steps.push(`validation open=${stayedOpen} error=${errorShown}`);
+
+    type(window, '#exp-title', 'Coffee');
+    type(window, '#exp-amount', '3.50');
+    const save = action(/save/i);
+    if (!save) return { ok: false, detail: 'add sheet has no Save action' };
+    save.click();
+    await sleep(300);
+    const saveClosed = backdrops().length === 0;
+    const list = doc.getElementById('list').textContent;
+    const total = doc.getElementById('total').textContent;
+    steps.push(`save closed=${saveClosed} listed=${/Coffee/.test(list)} total=${total}`);
+
+    // Escape.
+    click(window, '#add-expense');
+    await sleep(40);
+    doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+    await sleep(300);
+    const escClosed = backdrops().length === 0;
+    steps.push(`escape closed=${escClosed}`);
+
+    // Backdrop tap.
+    click(window, '#add-expense');
+    await sleep(40);
+    const newest = [...backdrops()].pop();
+    if (!newest) return { ok: false, detail: 'no backdrop to tap' };
+    newest.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(300);
+    const backdropClosed = backdrops().length === 0;
+    steps.push(`backdrop closed=${backdropClosed}`);
+
+    // Settings sheet, closed by its own action.
+    click(window, '#settings');
+    await sleep(40);
+    const settingsOpened = backdrops().length === 1 && onScreen();
+    const done = action(/done/i);
+    if (done) done.click();
+    await sleep(300);
+    const settingsClosed = backdrops().length === 0;
+    steps.push(`settings open=${settingsOpened} done-closed=${settingsClosed}`);
+
+    // Theme.
+    const before = doc.documentElement.getAttribute('data-applix-theme');
+    click(window, '#theme-toggle');
+    const after = doc.documentElement.getAttribute('data-applix-theme');
+    steps.push(`theme ${before} -> ${after}`);
+
+    // Search and empty state.
+    type(window, '#search', 'cof');
+    const filtered = doc.querySelectorAll('#list .expense').length;
+    type(window, '#search', 'zzz');
+    const empty = doc.getElementById('empty').classList.contains('is-visible');
+    steps.push(`search filtered=${filtered} empty=${empty}`);
+
+    const ok = stayedOpen && errorShown && saveClosed && /Coffee/.test(list) &&
+      /45\.70/.test(total) &&
+      escClosed && backdropClosed && settingsOpened && settingsClosed &&
+      before !== after && filtered === 1 && empty;
+    return { ok, detail: steps.join(' | ') };
+  },
+
+  // The same close helper with no kit on the page at all: the runtime guard
+  // must provide a real implementation instead of letting the click throw.
+  '09-sheets-no-kit'(window) {
+    const doc = window.document;
+    click(window, '#open');
+    const opened = !!doc.querySelector('.ax-sheet-backdrop--show');
+    const closedCount = window.closeAllSheets();
+    const closed = !doc.querySelector('.ax-sheet-backdrop--show');
+
+    // The overlay is reusable markup: the guard must hide it, not remove it, so
+    // the same node can be shown again.
+    click(window, '#open');
+    const reopened = !!doc.querySelector('.ax-sheet-backdrop--show');
+    click(window, '#close');
+    const closedAgain = !doc.querySelector('.ax-sheet-backdrop--show');
+
+    return {
+      ok: opened && closed && closedCount === 1 && reopened && closedAgain,
+      detail: `opened=${opened} closeAllSheets()=${closedCount} closed=${closed} ` +
+        `reopened=${reopened} button-closed=${closedAgain}`,
+    };
+  },
 };
 
 module.exports = { flows };

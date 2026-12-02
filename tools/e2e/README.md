@@ -51,6 +51,23 @@ For every app:
 A row that is OK in preview and ERR in APK is a **DIVERGENT** app: it works on the
 developer's screen and breaks after install.
 
+Before the corpus, `run-all.js` runs `kit-sheets.js`, which loads
+`assets/applix-ui.js` on its own and unit-tests the overlay API:
+`closeAllSheets()` must close every sheet (each `onClose` once), `hasOpenSheet()`
+must stop reporting a sheet that is closing, and a throwing action must still
+close its sheet and surface the error. It exists because the runtime guard
+backfills `closeAllSheets()` for apps that do not load the kit, so an app-level
+test would not catch a kit-only regression:
+
+```bash
+APPLIX_KIT=<old-kit.js> node tools/e2e/kit-sheets.js   # must FAIL
+node tools/e2e/kit-sheets.js                           # must PASS
+```
+
+Flows may be `async` (the harness awaits them). `starter/expensetracker` uses
+that to observe the 240 ms sheet close instead of guessing from a synchronous
+snapshot: a sheet that never closes used to make the flow report success.
+
 ## Reproducing the black screen (before/after)
 
 `--legacy` prepares a document with the pre-0.9.15 pipeline: no runtime guard,

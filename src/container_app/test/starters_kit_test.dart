@@ -11,8 +11,8 @@ void main() {
         .toList()
       ..sort((a, b) => a.path.compareTo(b.path));
 
-    test('all eight starters are present', () {
-      expect(starters, hasLength(8));
+    test('all nine starters are present', () {
+      expect(starters, hasLength(9));
     });
 
     for (final file in starters) {

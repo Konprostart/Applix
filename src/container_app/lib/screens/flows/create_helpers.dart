@@ -101,6 +101,7 @@ const starterTemplates = [
   ('starter:compass',    '\uD83E\uDDED', 'Compass',     'Heading, direction, bearing'),
   ('starter:device',     '\uD83D\uDCF1', 'Device Info', 'Battery, model, vibration'),
   ('starter:alarmtest',  '\u23F0', 'Alarm',              'Alarm that fires when closed'),
+  ('starter:expensetracker', '\uD83E\uDDFE', 'Expense Tracker', 'Budgets, categories, search and charts'),
 ];
 
 const demoTemplates = [

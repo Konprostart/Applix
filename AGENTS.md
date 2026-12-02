@@ -77,6 +77,28 @@ APPLIX_GUARD=<old-guard.js> node tools/e2e/black-screen-cases.js   # must FAIL
 node tools/e2e/black-screen-cases.js                               # must PASS
 ```
 
+`run-all.js` also runs `tools/e2e/kit-sheets.js` first: it loads
+`applix-ui.js` on its own and fails if the kit stops exporting `closeAllSheets`
+/ `hasOpenSheet` or if a throwing sheet action leaves the overlay open. That
+test exists because the runtime guard backfills `closeAllSheets()` for apps that
+do not load the kit, so an app-level test alone would silently pass a kit
+regression:
+
+```bash
+APPLIX_KIT=<old-kit.js> node tools/e2e/kit-sheets.js   # must FAIL
+node tools/e2e/kit-sheets.js                           # must PASS
+```
+
+### Overlay helpers are a single API
+
+Generated apps call `openSheet()`, `closeAllSheets()` and `hasOpenSheet()`.
+`closeAllSheets()` closes every kit sheet (firing each `onClose` once) and then
+sweeps foreign `.ax-sheet-backdrop` nodes, so one call always clears the screen.
+A sheet action that throws still closes its sheet and shows the error. Do not
+add aliases such as `closeAll()`/`closeSheets()`: `UiAuditor` reports them as
+`undefined-helper`, `tools/check_ui_kit.py` pins the exported surface, and the
+prompt lists the exact API.
+
 ### The shipped templates are binaries - keep them in step with the source
 
 `src/container_app/assets/shell_template*.apk` are build outputs committed to the

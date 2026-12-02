@@ -70,6 +70,40 @@ void main() {
       expect(message, contains('Missing viewport meta'));
       expect(message, contains('native Android app'));
     });
+
+    test('flags a kit helper used without loading the kit', () {
+      const html = '<html><head></head><body><div class="ax-page">'
+          '<button class="ax-btn" onclick="closeAllSheets()">x</button></div>'
+          '</body></html>';
+      final codes = UiAuditor.audit(html).map((v) => v.code).toSet();
+      expect(codes, contains('kit-not-loaded'));
+    });
+
+    test('flags an invented overlay helper that exists nowhere', () {
+      const html = '<html><head><script src="applix-ui.js"></script></head><body>'
+          '<div class="ax-page"><button class="ax-btn" onclick="closeSheets()">x</button></div>'
+          '</body></html>';
+      final codes = UiAuditor.audit(html).map((v) => v.code).toSet();
+      expect(codes, contains('undefined-helper'));
+    });
+
+    test('accepts closeAllSheets when the kit is loaded', () {
+      const html = '<html><head><script src="applix-ui.js"></script></head><body>'
+          '<div class="ax-page"><button class="ax-btn" onclick="closeAllSheets()">x</button></div>'
+          '</body></html>';
+      final codes = UiAuditor.audit(html).map((v) => v.code).toSet();
+      expect(codes, isNot(contains('undefined-helper')));
+      expect(codes, isNot(contains('kit-not-loaded')));
+    });
+
+    test('accepts an overlay helper the app defines itself', () {
+      const html = '<html><head><script>\n'
+          'function closeSheets() { document.querySelectorAll(".ax-sheet-backdrop").forEach(function (n) { n.remove(); }); }\n'
+          '</script></head><body><div class="ax-page">'
+          '<button class="ax-btn" onclick="closeSheets()">x</button></div></body></html>';
+      final codes = UiAuditor.audit(html).map((v) => v.code).toSet();
+      expect(codes, isNot(contains('undefined-helper')));
+    });
   });
 
   group('UiKit', () {

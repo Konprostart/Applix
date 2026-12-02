@@ -236,6 +236,80 @@
   installStorage('sessionStorage');
   R.storageReady = true;
 
+  // ---- 2b. Overlay helpers an app may call before the UI kit loads ----------
+  //
+  // closeAllSheets() is part of the UI kit's documented global API. An app that
+  // never loads applix-ui.js - or that builds its own sheet markup - still calls
+  // it, and an undefined function throws inside a click handler, so the overlay
+  // never closes and the app looks frozen. This installs a real implementation
+  // (close every visible overlay, newest first) rather than a no-op stub, and it
+  // steps aside when the kit's richer version loads later, because the kit
+  // assigns over this global.
+  //
+  // It is deliberately narrow: only the documented overlay API is backfilled.
+  // Every other call to a function that does not exist still throws and is
+  // reported - that is what keeps real bugs visible.
+  function installOverlayCompat() {
+    var SEL = '.ax-sheet-backdrop, [data-ax-overlay]';
+
+    function overlayVisible(node) {
+      try {
+        var style = window.getComputedStyle ? window.getComputedStyle(node) : null;
+        if (!style) return true;
+        return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      } catch (e) {
+        return true;
+      }
+    }
+
+    if (typeof window.closeAllSheets !== 'function') {
+      window.closeAllSheets = function closeAllSheets() {
+        var nodes = document.querySelectorAll(SEL);
+        var closed = 0;
+        for (var i = nodes.length - 1; i >= 0; i--) {
+          var node = nodes[i];
+          // Hidden nodes are reusable sheet markup, not open overlays: leave
+          // them attached so the app can show them again.
+          if (!overlayVisible(node)) continue;
+          if (node.classList) {
+            node.classList.remove('ax-sheet-backdrop--show');
+            node.classList.remove('ax-sheet-backdrop--open');
+          }
+          // Clear an inline display (hand-rolled sheet), but do not touch a node
+          // that is hidden by a class - clearing it would fight the reopen.
+          if (node.style && node.style.display && node.style.display !== 'none') {
+            node.style.display = 'none';
+          }
+          closed++;
+        }
+        try { document.body.style.overflow = ''; } catch (e) {}
+        if (closed) {
+          try {
+            console.info('[Applix] closeAllSheets() from the runtime fallback (UI kit not loaded), ' +
+              closed + ' overlay(s) closed');
+          } catch (e) {}
+        }
+        return closed;
+      };
+    }
+
+    if (typeof window.hasOpenSheet !== 'function') {
+      window.hasOpenSheet = function hasOpenSheet() {
+        var nodes = document.querySelectorAll(SEL);
+        for (var i = 0; i < nodes.length; i++) {
+          var node = nodes[i];
+          if (node.classList && node.classList.contains('ax-sheet-backdrop--js')) {
+            if (node.classList.contains('ax-sheet-backdrop--show')) return true;
+            continue;
+          }
+          if (overlayVisible(node)) return true;
+        }
+        return false;
+      };
+    }
+  }
+  installOverlayCompat();
+
   // ---- 3. Error capture ----------------------------------------------------
 
   var RESOURCE_TAGS = {

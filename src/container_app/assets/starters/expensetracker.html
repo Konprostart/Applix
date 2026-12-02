@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en" data-applix-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0B0B12">
+<title>Expense Tracker</title>
+<script src="applix-ui.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  html[data-applix-theme="light"] { color-scheme: light; }
+  body { margin: 0; background: var(--ax-bg); color: var(--ax-text);
+         font-family: system-ui, Roboto, sans-serif; }
+  .page { padding: calc(20px + var(--ax-safe-top)) 16px calc(104px + var(--ax-safe-bottom)); max-width: 620px; margin: 0 auto; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  .eyebrow { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--ax-text-faint); font-weight: 600; }
+  h1 { font-size: 26px; margin: 2px 0 0; letter-spacing: -.02em; }
+  .topbar-actions { display: flex; gap: 8px; }
+  .summary { display: grid; gap: 16px; margin-bottom: 18px; }
+  .summary__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .summary__label { font-size: 13px; color: var(--ax-text-dim); }
+  .summary__total { font-size: 34px; font-weight: 700; letter-spacing: -.03em; margin: 2px 0 0; }
+  .summary__meta { display: flex; gap: 18px; font-size: 13px; color: var(--ax-text-dim); }
+  .summary__meta strong { display: block; color: var(--ax-text); font-size: 15px; }
+  .search-wrap { margin-bottom: 12px; }
+  .filters { margin-bottom: 14px; }
+  .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .expense { display: grid; grid-template-columns: 42px 1fr auto auto; align-items: center; gap: 12px; padding: 12px 14px; }
+  .expense__badge { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; background: var(--ax-primary-soft, rgba(108,140,255,.14)); color: var(--ax-primary); }
+  .expense__title { font-weight: 600; font-size: 15px; margin: 0; }
+  .expense__meta { font-size: 12px; color: var(--ax-text-faint); margin: 2px 0 0; }
+  .expense__amount { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .expense__delete { width: 36px; height: 36px; }
+  .empty { display: none; }
+  .empty.is-visible { display: block; }
+  .fab { position: fixed; right: 18px; bottom: calc(22px + var(--ax-safe-bottom)); width: auto; padding: 0 20px; height: 54px; border-radius: 999px; box-shadow: var(--ax-glow); z-index: 5; }
+  .field { display: grid; gap: 6px; margin-bottom: 14px; }
+  .field label { font-size: 13px; color: var(--ax-text-dim); font-weight: 600; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .sheet-total { font-size: 13px; color: var(--ax-text-dim); margin-top: 4px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div>
+      <div class="eyebrow">Spending</div>
+      <h1>Expenses</h1>
+    </div>
+    <div class="topbar-actions">
+      <button class="ax-icon-btn" id="theme-toggle" type="button" aria-label="Toggle light and dark mode">Aa</button>
+      <button class="ax-icon-btn" id="settings" type="button" aria-label="Settings"><span data-ax-icon="settings"></span></button>
+    </div>
+  </header>
+
+  <section class="ax-card summary" aria-label="Summary">
+    <div class="summary__head">
+      <div>
+        <div class="summary__label">Spent this month</div>
+        <p class="summary__total" id="total">&euro;0.00</p>
+      </div>
+      <div id="chart" aria-hidden="true"></div>
+    </div>
+    <div class="summary__meta">
+      <div>Budget<strong id="budget">&euro;500.00</strong></div>
+      <div>Left<strong id="left">&euro;500.00</strong></div>
+      <div>Entries<strong id="count">0</strong></div>
+    </div>
+  </section>
+
+  <div class="search-wrap">
+    <div class="ax-search">
+      <input id="search" class="ax-input" type="search" placeholder="Search expenses" autocomplete="off">
+    </div>
+  </div>
+
+  <div class="filters" id="filters"></div>
+
+  <ul class="list" id="list" aria-live="polite"></ul>
+  <div class="ax-empty empty" id="empty">
+    <strong>No expenses found</strong>
+    <span>Tap “Add expense” to record your first one.</span>
+  </div>
+</div>
+
+<button class="ax-btn ax-btn--primary fab" id="add-expense" type="button">
+  <span data-ax-icon="plus" aria-hidden="true"></span> Add expense
+</button>
+
+<script>
+(function () {
+  'use strict';
+
+  var STORE_KEY = 'expense-tracker.v1';
+  var CATEGORIES = [
+    { id: 'food', label: 'Food', icon: 'wallet' },
+    { id: 'travel', label: 'Travel', icon: 'list' },
+    { id: 'bills', label: 'Bills', icon: 'chart' }
+  ];
+  var FILTERS = [{ id: 'all', label: 'All' }].concat(CATEGORIES);
+
+  var state = {
+    expenses: [],
+    filter: 'all',
+    query: ''
+  };
+
+  // ---------------------------------------------------------------- storage
+  // The native store (iappyx) survives app restarts and updates; localStorage
+  // is the fallback in a browser preview. Both go through one place so a
+  // failure is reported once instead of breaking the first paint.
+  function readStore(key) {
+    try {
+      if (window.iappyx && typeof iappyx.load === 'function') {
+        var value = iappyx.load(key);
+        if (value !== null && value !== undefined && value !== '') return String(value);
+      }
+    } catch (err) {}
+    try { return localStorage.getItem(key); } catch (err) { return null; }
+  }
+
+  function writeStore(key, value) {
+    var saved = false;
+    try {
+      if (window.iappyx && typeof iappyx.save === 'function') {
+        iappyx.save(key, value);
+        saved = true;
+      }
+    } catch (err) {}
+    try {
+      localStorage.setItem(key, value);
+      saved = true;
+    } catch (err) {}
+    return saved;
+  }
+
+  function loadExpenses() {
+    try {
+      var raw = readStore(STORE_KEY);
+      if (!raw) return [
+        { id: 'seed-1', title: 'Groceries', amount: 24.20, category: 'food', date: '' },
+        { id: 'seed-2', title: 'Bus pass', amount: 18.00, category: 'travel', date: '' }
+      ];
+      var parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (err) {
+      showError('Could not read saved expenses: ' + (err && err.message ? err.message : err));
+      return [];
+    }
+  }
+
+  function saveExpenses() {
+    try {
+      writeStore(STORE_KEY, JSON.stringify(state.expenses));
+      return true;
+    } catch (err) {
+      showError('Could not save expenses: ' + (err && err.message ? err.message : err));
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------- helpers
+  function money(value) {
+    return '\u20AC' + Number(value || 0).toFixed(2);
+  }
+
+  function total() {
+    return state.expenses.reduce(function (sum, e) { return sum + Number(e.amount || 0); }, 0);
+  }
+
+  function budget() {
+    try {
+      var stored = Number(readStore('expense-tracker.budget'));
+      return isFinite(stored) && stored > 0 ? stored : 500;
+    } catch (err) {
+      return 500;
+    }
+  }
+
+  function visibleExpenses() {
+    var query = state.query.trim().toLowerCase();
+    return state.expenses.filter(function (e) {
+      if (state.filter !== 'all' && e.category !== state.filter) return false;
+      if (!query) return true;
+      return String(e.title || '').toLowerCase().indexOf(query) >= 0;
+    });
+  }
+
+  function categoryLabel(id) {
+    for (var i = 0; i < CATEGORIES.length; i++) {
+      if (CATEGORIES[i].id === id) return CATEGORIES[i].label;
+    }
+    return 'Other';
+  }
+
+  function uid() {
+    return 'e-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+  }
+
+  // ------------------------------------------------------------------ render
+  function renderSummary() {
+    var spent = total();
+    var cap = budget();
+    document.getElementById('total').textContent = money(spent);
+    document.getElementById('budget').textContent = money(cap);
+    document.getElementById('left').textContent = money(Math.max(0, cap - spent));
+    document.getElementById('count').textContent = String(state.expenses.length);
+
+    var chart = document.getElementById('chart');
+    chart.textContent = '';
+    var percent = cap > 0 ? Math.min(100, Math.round((spent / cap) * 100)) : 0;
+    chart.appendChild(donut(percent, { label: percent + '%' }));
+  }
+
+  function renderList() {
+    var list = document.getElementById('list');
+    var empty = document.getElementById('empty');
+    var rows = visibleExpenses();
+    list.textContent = '';
+
+    rows.forEach(function (expense) {
+      var li = document.createElement('li');
+      li.className = 'ax-card expense ax-anim-in';
+      li.dataset.id = expense.id;
+
+      var badge = document.createElement('div');
+      badge.className = 'expense__badge';
+      badge.appendChild(icon('wallet', { size: 20 }));
+
+      var main = document.createElement('div');
+      var title = document.createElement('p');
+      title.className = 'expense__title';
+      title.textContent = expense.title;
+      var meta = document.createElement('p');
+      meta.className = 'expense__meta';
+      meta.textContent = categoryLabel(expense.category) + (expense.date ? ' \u00B7 ' + expense.date : '');
+      main.appendChild(title);
+      main.appendChild(meta);
+
+      var amount = document.createElement('span');
+      amount.className = 'expense__amount';
+      amount.textContent = money(expense.amount);
+
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'ax-icon-btn expense__delete';
+      remove.setAttribute('aria-label', 'Delete ' + expense.title);
+      remove.appendChild(icon('trash', { size: 17 }));
+      remove.addEventListener('click', function () { askDelete(expense); });
+
+      li.appendChild(badge);
+      li.appendChild(main);
+      li.appendChild(amount);
+      li.appendChild(remove);
+      list.appendChild(li);
+    });
+
+    empty.classList.toggle('is-visible', rows.length === 0);
+    list.style.display = rows.length === 0 ? 'none' : '';
+  }
+
+  function render() {
+    renderSummary();
+    renderList();
+  }
+
+  // ------------------------------------------------------------------ sheets
+  function openAddSheet() {
+    var form = document.createElement('div');
+
+    var titleField = document.createElement('div');
+    titleField.className = 'field';
+    var titleLabel = document.createElement('label');
+    titleLabel.setAttribute('for', 'exp-title');
+    titleLabel.textContent = 'What did you buy?';
+    var titleInput = document.createElement('input');
+    titleInput.id = 'exp-title';
+    titleInput.className = 'ax-input';
+    titleInput.type = 'text';
+    titleInput.placeholder = 'Coffee';
+    titleInput.autocomplete = 'off';
+    titleField.appendChild(titleLabel);
+    titleField.appendChild(titleInput);
+
+    var row = document.createElement('div');
+    row.className = 'row2';
+
+    var amountField = document.createElement('div');
+    amountField.className = 'field';
+    var amountLabel = document.createElement('label');
+    amountLabel.setAttribute('for', 'exp-amount');
+    amountLabel.textContent = 'Amount';
+    var amountInput = document.createElement('input');
+    amountInput.id = 'exp-amount';
+    amountInput.className = 'ax-input';
+    amountInput.type = 'number';
+    amountInput.inputMode = 'decimal';
+    amountInput.step = '0.01';
+    amountInput.min = '0';
+    amountInput.placeholder = '0.00';
+    amountField.appendChild(amountLabel);
+    amountField.appendChild(amountInput);
+
+    var categoryField = document.createElement('div');
+    categoryField.className = 'field';
+    var categoryLabelEl = document.createElement('label');
+    categoryLabelEl.setAttribute('for', 'exp-category');
+    categoryLabelEl.textContent = 'Category';
+    var categorySelect = document.createElement('select');
+    categorySelect.id = 'exp-category';
+    categorySelect.className = 'ax-input ax-select';
+    CATEGORIES.forEach(function (category) {
+      var option = document.createElement('option');
+      option.value = category.id;
+      option.textContent = category.label;
+      categorySelect.appendChild(option);
+    });
+    categoryField.appendChild(categoryLabelEl);
+    categoryField.appendChild(categorySelect);
+
+    row.appendChild(amountField);
+    row.appendChild(categoryField);
+
+    var dateField = document.createElement('div');
+    dateField.className = 'field';
+    var dateLabel = document.createElement('label');
+    dateLabel.setAttribute('for', 'exp-date');
+    dateLabel.textContent = 'Date (optional)';
+    var dateInput = document.createElement('input');
+    dateInput.id = 'exp-date';
+    dateInput.className = 'ax-input';
+    dateInput.type = 'date';
+    dateField.appendChild(dateLabel);
+    dateField.appendChild(dateInput);
+
+    form.appendChild(titleField);
+    form.appendChild(row);
+    form.appendChild(dateField);
+
+    openSheet({
+      title: 'New expense',
+      content: form,
+      actions: [
+        { label: 'Cancel', kind: 'ghost' },
+        {
+          label: 'Save expense',
+          // close: false keeps the form open when validation fails; the handler
+          // closes it itself with closeAllSheets() only after a successful save.
+          close: false,
+          onClick: function () {
+            var title = titleInput.value.trim();
+            var amount = Number(amountInput.value);
+            if (!title) {
+              showError('Give the expense a name.');
+              titleInput.focus();
+              return;
+            }
+            if (!isFinite(amount) || amount <= 0) {
+              showError('Enter an amount greater than zero.');
+              amountInput.focus();
+              return;
+            }
+            state.expenses.unshift({
+              id: uid(),
+              title: title,
+              amount: Math.round(amount * 100) / 100,
+              category: categorySelect.value,
+              date: dateInput.value || ''
+            });
+            saveExpenses();
+            render();
+            toast('Expense saved');
+            closeAllSheets();
+          }
+        }
+      ]
+    });
+  }
+
+  function openSettingsSheet() {
+    var wrap = document.createElement('div');
+
+    var themeField = document.createElement('div');
+    themeField.className = 'field';
+    var themeLabel = document.createElement('label');
+    themeLabel.textContent = 'Appearance';
+    var themeToggle = document.createElement('button');
+    themeToggle.type = 'button';
+    themeToggle.className = 'ax-btn ax-btn--secondary ax-btn--block';
+    themeToggle.id = 'sheet-theme';
+    themeToggle.textContent = currentTheme() === 'light' ? 'Switch to dark' : 'Switch to light';
+    themeToggle.addEventListener('click', function () {
+      setTheme(currentTheme() === 'light' ? 'dark' : 'light');
+      themeToggle.textContent = currentTheme() === 'light' ? 'Switch to dark' : 'Switch to light';
+    });
+    themeField.appendChild(themeLabel);
+    themeField.appendChild(themeToggle);
+
+    wrap.appendChild(themeField);
+    var note = document.createElement('p');
+    note.className = 'sheet-total';
+    note.textContent = 'Expenses are stored on this device.';
+    wrap.appendChild(note);
+
+    openSheet({
+      title: 'Settings',
+      content: wrap,
+      actions: [{ label: 'Done', kind: 'primary' }]
+    });
+  }
+
+  // ------------------------------------------------------------------ delete
+  function askDelete(expense) {
+    confirmDialog({
+      title: 'Delete expense?',
+      message: expense.title + ' \u00B7 ' + money(expense.amount),
+      confirmLabel: 'Delete',
+      danger: true
+    }).then(function (confirmed) {
+      if (!confirmed) return;
+      state.expenses = state.expenses.filter(function (e) { return e.id !== expense.id; });
+      saveExpenses();
+      render();
+      closeAllSheets();
+      toast('Deleted');
+    });
+  }
+
+  // ------------------------------------------------------------------- theme
+  function currentTheme() {
+    return document.documentElement.getAttribute('data-applix-theme') === 'light' ? 'light' : 'dark';
+  }
+
+  function setTheme(theme) {
+    document.documentElement.setAttribute('data-applix-theme', theme);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'light' ? '#F5F6FA' : '#0B0B12');
+    writeStore('expense-tracker.theme', theme);
+  }
+
+  function restoreTheme() {
+    var theme = 'dark';
+    try {
+      theme = readStore('expense-tracker.theme') === 'light' ? 'light' : 'dark';
+    } catch (err) {}
+    setTheme(theme);
+  }
+
+  // ------------------------------------------------------------------- wiring
+  state.expenses = loadExpenses();
+  restoreTheme();
+
+  mountIcons(document);
+  render();
+
+  mountSegmented(document.getElementById('filters'), {
+    options: FILTERS,
+    active: 0,
+    onChange: function (option) {
+      state.filter = option.id;
+      renderList();
+    }
+  });
+
+  document.getElementById('add-expense').addEventListener('click', openAddSheet);
+  document.getElementById('settings').addEventListener('click', openSettingsSheet);
+  document.getElementById('theme-toggle').addEventListener('click', function () {
+    setTheme(currentTheme() === 'light' ? 'dark' : 'light');
+  });
+
+  var search = document.getElementById('search');
+  search.addEventListener('input', function () {
+    state.query = search.value;
+    renderList();
+  });
+
+  // Escape and backdrop handling live in the kit's openSheet(); closeAllSheets()
+  // is the single way to dismiss every layer at once.
+  window.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && hasOpenSheet()) closeAllSheets();
+  });
+})();
+</script>
+</body>
+</html>
