@@ -961,6 +961,15 @@ html body blockquote {
 
 /* ------------------------------------------------------------------ tabs */
 
+/* Screen router (mountScreens): one visible screen at a time. */
+.ax-screen {
+  display: none;
+}
+
+.ax-screen.is-active {
+  display: block;
+}
+
 .ax-tabs {
   display: flex;
   gap: var(--ax-1);

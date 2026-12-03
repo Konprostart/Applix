@@ -129,6 +129,13 @@ async function main() {
     stdio: 'inherit',
     cwd: REPO,
   });
+  // The kit's screen router, same reasoning: navigation is the structural
+  // difference between a page and an app, and an app-level test cannot tell a
+  // kit regression from an app that stopped calling it.
+  execFileSync(process.execPath, [path.join(__dirname, 'kit-screens.js')], {
+    stdio: 'inherit',
+    cwd: REPO,
+  });
 
   const projects = collectProjects();
   if (!projects.length) {
@@ -175,6 +182,7 @@ async function main() {
       '03-persistent': 'Harness note',
       '05-bridge': 'Visits: 2',
       'starter/expensetracker': 'Coffee',
+      'starter/reference': 'Client dinner',
     }[project.name];
     const restartOk = !restartExpect ||
       !!(restart && restart.textSample && restart.textSample.includes(restartExpect));

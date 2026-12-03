@@ -125,8 +125,11 @@ if presets.count("--ax-") < 10:
 
 # Starters: kit themed, modern font, no legacy palette.
 files = sorted(STARTERS.glob("*.html"))
-if len(files) != 9:
-    errors.append(f"expected 9 starter apps, found {len(files)}")
+# A floor, not an exact count: starters are additive (reference.html was added in
+# 0.9.18 as the professional example), but a shrinking set means two were
+# accidentally dropped.
+if len(files) < 9:
+    errors.append(f"expected at least 9 starter apps, found {len(files)}")
 for path in files:
     html = path.read_text(encoding="utf-8")
     name = path.name
@@ -141,7 +144,7 @@ for path in files:
     for legacy in ("#0d0d1a", "#1a1a2e", "#0f3460", "#4FC3F7"):
         if legacy in html:
             errors.append(f"{name} still contains {legacy}")
-for name in ("todo.html", "notes.html"):
+for name in ("todo.html", "notes.html", "reference.html"):
     html = (STARTERS / name).read_text(encoding="utf-8")
     for needle in ("SEED", "iappyx.save", "ax-empty"):
         if needle not in html:

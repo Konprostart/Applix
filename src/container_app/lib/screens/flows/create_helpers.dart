@@ -102,6 +102,7 @@ const starterTemplates = [
   ('starter:device',     '\uD83D\uDCF1', 'Device Info', 'Battery, model, vibration'),
   ('starter:alarmtest',  '\u23F0', 'Alarm',              'Alarm that fires when closed'),
   ('starter:expensetracker', '\uD83E\uDDFE', 'Expense Tracker', 'Budgets, categories, search and charts'),
+  ('starter:reference',  '\uD83E\uDD16', 'Business App Starter', 'Navigation, forms, charts, search, theme - the full structure'),
 ];
 
 const demoTemplates = [

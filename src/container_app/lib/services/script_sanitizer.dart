@@ -14,6 +14,8 @@
 ///     can still call them.
 library;
 
+import 'document_repair.dart';
+
 class ScriptNormalization {
   final String html;
   final Map<String, String> files;
@@ -165,9 +167,12 @@ class ScriptSanitizer {
       out.write(whole);
     }
     out.write(html.substring(last));
+    // Deterministic repairs last: they add meta tags and, when the app calls the
+    // UI kit without loading it, the kit script itself. Idempotent, so running
+    // this again on an already-repaired document changes nothing.
     return ScriptNormalization(
-        bindInlineHandlers(
-            ensureVisibleContent(ensureVisibilityGuard(out.toString()))),
+        bindInlineHandlers(ensureVisibleContent(ensureVisibilityGuard(
+            DocumentRepair.apply(out.toString())))),
         updated);
   }
 

@@ -36,7 +36,8 @@ REQUIRED_CSS = [
 REQUIRED_JS = [
     "UI_KIT_VERSION", "toast", "showError", "openSheet", "closeAllSheets",
     "hasOpenSheet", "confirmDialog", "mountTabs", "mountBottomNav",
-    "mountSegmented", "stagger", "icon", "mountIcons", "sparkline", "barChart",
+    "mountSegmented", "mountScreens", "stagger", "icon", "mountIcons",
+    "sparkline", "barChart",
     "donut",
 ]
 
@@ -94,6 +95,7 @@ if 'assets["applix-ui.js"]' not in generator:
     errors.append("AppGenerator does not ship applix-ui.js next to index.html")
 
 for needle in ("applix-ui.js", "applix-ui.css", "mountBottomNav", "mountTabs",
+               "mountScreens", "data-screen",
                "confirmDialog", "stagger", "sparkline", "barChart", "donut",
                "mountIcons", ".ax-select"):
     if needle not in prompt:

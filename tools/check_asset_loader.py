@@ -7,6 +7,8 @@ The runtime proof that assets are actually served lives in
 src/shell_apk/app/src/test (Robolectric integration test).
 """
 import pathlib
+import shutil
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -115,6 +117,35 @@ for apk_name, shell_name in TEMPLATES.items():
             f"generated apps get an opaque origin and modules/fetch/localStorage "
             f"break. Rebuild it from {project}."
         )
+
+# The shipped templates carry their own versionCode/versionName in the binary
+# manifest. They are build outputs, so a VERSION bump without a rebuild leaves
+# every generated app claiming to be the previous release. Comparing the binary
+# against VERSION is the only way to see that from the repo.
+VERSION_FILE = ROOT / "VERSION"
+AAPT2 = (shutil.which("aapt2")
+         or next((p for p in (pathlib.Path("/root/android-sdk/build-tools/35.0.0/aapt2"),
+                              pathlib.Path("/root/android-sdk/build-tools/34.0.0/aapt2"))
+                  if p.exists()), None))
+
+version = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.exists() else ""
+if version and AAPT2:
+    for apk in (ROOT / "src/container_app/assets/shell_template.apk",
+                ROOT / "src/container_app/assets/shell_template_web.apk"):
+        if not apk.exists():
+            continue
+        try:
+            out = subprocess.run(
+                [str(AAPT2), "dump", "badging", str(apk)],
+                capture_output=True, text=True, timeout=120)
+            line = next((l for l in out.stdout.splitlines() if l.startswith("package:")), "")
+        except Exception as exc:  # aapt2 missing is not a failure of the repo
+            print(f"  note: could not read {apk.name} ({exc})")
+            continue
+        if f"versionName='{version}'" not in line:
+            errors.append(
+                f"{apk.name} is not built from VERSION {version} ({line[:120]}) - "
+                "rebuild the shell templates")
 
 if errors:
     for e in errors:

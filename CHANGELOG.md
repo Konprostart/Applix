@@ -10,6 +10,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.18] - 2026-12-03
+
+Generated apps were technically working but read as prototypes rather than
+applications. The cause was not the model being asked the wrong thing: the
+pipeline was throwing away its own quality work, silently shipping answers the
+provider had cut off at the output-token ceiling, and the structural example at
+the end of every prompt was a toy skeleton.
+
+### Fixed
+- **A cut-off answer is no longer shipped as an app.** Every provider call has a
+  `max_tokens` ceiling (16k). A professional app is easily longer, and the API
+  then returns a *valid* answer that stops mid-statement - the old pipeline
+  accepted it, and the installed app died with
+  `SyntaxError: Unexpected end of input`. `AiService` now returns the provider's
+  `stop_reason` / `finish_reason`, `DocumentCompletion` decides whether a
+  document is actually finished (closing `</html>`, balanced script/style tags,
+  balanced JSON braces outside strings), and `GenerationEngine` asks for the
+  exact continuation and stitches it back on - overlap-safe, bounded to three
+  continuations. Every whole-document call in `create_screen` (first pass,
+  retry, follow-up, bridge repair, UI polish) goes through it. If the app is
+  still incomplete afterwards, the user is told instead of being shown a
+  half-written app as if it were finished.
+- **The UI polish never reached the app.** Bridge repair and polish ran in the
+  background and then waited behind an "Apply" button nobody pressed, so every
+  built app stayed the raw first pass. The improved version is now adopted
+  automatically when the user has not started editing in the meantime.
+- **Structural improvements were discarded by the polish gate.** A rewrite was
+  only accepted when it fixed more audit rules, so one that added navigation or
+  persistence but left a cosmetic rule was thrown away. The gate now also
+  accepts a rewrite that keeps the rules and gains real structure
+  (`UiAuditor.structureScore`).
+- **The prompt's structural example was a toy.** It ended with
+  `<div id="app"></div>` and a `/* render here */` comment; models copied it and
+  produced one-screen pages. It is now a complete working app with navigation, a
+  validated sheet, search, delete confirmation, a chart, a theme switch and
+  persistence (`assets/starters/reference.html`), kept byte-identical to the
+  prompt by `tools/check_starter_template.py`.
+- **Generated apps had no navigation primitive.** The kit could draw a tab bar
+  and a bottom nav but not switch screens, so hand-rolled switching was the norm
+  (0 of the 59 built-in demos had any). Added `mountScreens()` plus
+  `.ax-screen` styles: `<section class="ax-screen" data-screen="id">` inside one
+  root, `show(id)` makes exactly one visible, unknown ids are ignored.
+- **Four common defects are now repaired deterministically** before any model
+  polish: a missing `applix-ui.js` tag when the app calls kit helpers (the
+  `ReferenceError` that freezes the first render), a missing
+  `viewport-fit=cover`/`user-scalable=no`, a missing `theme-color`, and a root
+  without full height. `DocumentRepair.apply()` runs inside
+  `ScriptSanitizer.normalize`, the one path the preview, the runtime probe and
+  the APK all share.
+- The manual/linked prompt still told the model to poll for the bridge and that
+  `fetch()` fails from `file://` - both stale since 0.9.16.
+  `tools/check_runtime_guard.py` now fails if either claims return.
+
+### Added
+- `tools/quality/benchmark.js`: a 10-point rubric (navigation, dashboard, chart,
+  list, empty state, form, persistence, search, theme, renders clean) that runs
+  every candidate through the real pipeline, with six *core* requirements a
+  business app cannot miss. `tools/quality/extract_demos.py` pulls the 59
+  built-in demos out of `AppGenerator.kt` for measurement. `docs/QUALITY.md`
+  explains the rubric and the baseline.
+- `tools/e2e/kit-screens.js` pins the screen router, negative-tested against the
+  previous kit.
+- Dart unit tests that run without Flutter (`dart run`):
+  `document_completion_test.dart`, `generation_engine_test.dart`,
+  `document_repair_test.dart`.
+
+### Measured
+- Built-in demo corpus (20-app sample, through the real pipeline): **71.5/100,
+  0 usable, all "prototype"** - every one missing navigation, a form and
+  persistence.
+- The new reference app: **100/100**, and it passes a full functional flow in
+  both preview and APK mode (navigation, validation, add, search, empty state,
+  theme, persistence across restart).
+
 ## [0.9.17] - 2026-12-02
 
 A generated Expense Tracker failed in real use with

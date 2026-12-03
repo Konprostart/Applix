@@ -345,6 +345,44 @@ function mountSegmented(container, { options = [], active = 0, onChange } = {}) 
   return { setActive: (index) => select(index, false), get active() { return current; } };
 }
 
+/**
+ * Screen router: shows exactly one `.ax-screen` section at a time.
+ *
+ * Markup contract: the screens live inside [root] as
+ * `<section class="ax-screen" data-screen="home">`. Returns
+ * `{ show(id), active, ids }`; `show()` is the only supported way to switch, so
+ * an app cannot leave two screens visible or forget to hide the old one.
+ */
+function mountScreens(root, { screens = [], active = '', onChange } = {}) {
+  if (!root) return { show: () => '', get active() { return ''; }, ids: [] };
+  const nodes = Array.from(root.querySelectorAll('.ax-screen'));
+  const ids = screens.length
+    ? screens.slice()
+    : nodes.map((node) => node.dataset.screen || '').filter(Boolean);
+  let current = ids.includes(active) ? active : (ids[0] || '');
+
+  function show(id, notify = true) {
+    if (!ids.includes(id)) return current;
+    nodes.forEach((node) => {
+      const on = (node.dataset.screen || '') === id;
+      node.classList.toggle('is-active', on);
+      // Inline display, not only the class: a screen must stay hidden even when
+      // the app's own stylesheet does not know about .ax-screen.
+      node.style.display = on ? '' : 'none';
+      node.setAttribute('aria-hidden', on ? 'false' : 'true');
+    });
+    current = id;
+    if (notify) onChange?.(id);
+    return current;
+  }
+  show(current, false);
+  return {
+    show,
+    get active() { return current; },
+    ids: ids.slice(),
+  };
+}
+
 /** Staggers the entrance animation of a list of elements. */
 function stagger(selector, root = document) {
   const nodes = typeof selector === 'string'
@@ -529,6 +567,7 @@ window.AppliX = {
   mountTabs,
   mountBottomNav,
   mountSegmented,
+  mountScreens,
   stagger,
   icon,
   mountIcons,

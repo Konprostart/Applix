@@ -34,6 +34,7 @@ import '../services/bundle_storage.dart';
 import '../services/prompt_builder.dart';
 import '../services/app_storage.dart';
 import '../services/ai_service.dart';
+import '../services/generation_engine.dart';
 import '../services/bridge_linter.dart';
 import '../version.dart';
 import '../services/project_store.dart';
@@ -138,6 +139,11 @@ class CreateScreenState extends State<CreateScreen> {
   bool _developerMode = false;
   String? _pendingImprovedHtml;
   String? _pendingImprovementNote;
+
+  /// Set when the provider answer was still cut off after every continuation.
+  /// The app is shown anyway, but the result screen says so instead of pretending
+  /// the output is complete.
+  bool _lastGenerationIncomplete = false;
 
   @override
   void initState() {
@@ -469,7 +475,7 @@ class CreateScreenState extends State<CreateScreen> {
       if (mounted && thisGenId == _genId) {
         setState(() => _genStage = 'Stilizovanje i interakcije...');
       }
-      var response = await AiService.generate(
+      var response = await _generateDocument(
         provider: provider,
         systemPrompt: systemPrompt,
         messages: _conversation,
@@ -483,7 +489,7 @@ class CreateScreenState extends State<CreateScreen> {
       // Models occasionally answer with prose only. Ask once for the app, then
       // fail with a real reason instead of silently showing an empty editor.
       if (project.entryHtml.trim().isEmpty) {
-        response = await AiService.generate(
+        response = await _generateDocument(
           provider: provider,
           systemPrompt: systemPrompt,
           messages: [
@@ -520,6 +526,42 @@ class CreateScreenState extends State<CreateScreen> {
       });
       _snack(_generationError!);
     }
+  }
+
+  /// Generates a whole document and continues it when the provider cut the
+  /// answer off at its output-token ceiling.
+  ///
+  /// Every call site that produces the app (first pass, retry, follow-up,
+  /// bridge repair, UI polish) keeps its answer bounded by `max_tokens`. Without
+  /// this the app is silently shipped half-written and dies in the WebView with
+  /// `SyntaxError: Unexpected end of input`.
+  Future<String> _generateDocument({
+    required AiProvider provider,
+    required String systemPrompt,
+    required List<ChatMessage> messages,
+  }) async {
+    final result = await GenerationEngine.generateDocument(
+      provider: provider,
+      systemPrompt: systemPrompt,
+      messages: messages,
+      call: AiService.generateReply,
+      onStage: (stage) {
+        if (mounted) setState(() => _genStage = stage);
+      },
+    );
+    for (final note in result.notes) {
+      debugPrint('[generate] $note');
+    }
+    if (!result.complete && result.text.trim().isNotEmpty) {
+      // Keep the partial document (better than nothing) but leave a trace: the
+      // next quality pass and the runtime guard both need to know it happened.
+      debugPrint('[generate] answer still incomplete after '
+          '${result.continuations} continuation(s)');
+      _lastGenerationIncomplete = true;
+    } else {
+      _lastGenerationIncomplete = false;
+    }
+    return result.text;
   }
 
   String _describeGenerationError(Object e) {
@@ -580,7 +622,7 @@ class CreateScreenState extends State<CreateScreen> {
         role: 'user',
         content: '${msg}\n\n${AppPatch.instruction}$context',
       );
-      final response = await AiService.generate(
+      final response = await _generateDocument(
         provider: provider,
         systemPrompt: systemPrompt,
         messages: outgoing,
@@ -595,7 +637,7 @@ class CreateScreenState extends State<CreateScreen> {
         // complete app from the same reply, otherwise ask once for a full app.
         project = AppProject.parseModelOutput(response);
         if (project.entryHtml.trim().isEmpty) {
-          final retry = await AiService.generate(
+          final retry = await _generateDocument(
             provider: provider,
             systemPrompt: systemPrompt,
             messages: [
@@ -750,6 +792,16 @@ class CreateScreenState extends State<CreateScreen> {
       _aiGenerating = false;
       _genStartTime = null;
     });
+    if (_lastGenerationIncomplete) {
+      // The provider kept returning cut-off answers even after the continuations.
+      // Say so instead of presenting a half-written app as finished.
+      Future.delayed(const Duration(milliseconds: 1200), () {
+        if (mounted) {
+          _snack('The AI output was cut off and may be incomplete. '
+              'Try again, or ask for a smaller app.');
+        }
+      });
+    }
     unawaited(_enhanceGenerated(project, html, genId));
   }
 
@@ -771,7 +823,17 @@ class CreateScreenState extends State<CreateScreen> {
       final polished = await _polishUi(current, genId, background: true);
       if (!mounted || genId != _genId) return;
       if (polished.trim().startsWith('<')) current = polished;
-      if (current.trim() != firstHtml.trim()) {
+      if (current.trim() == firstHtml.trim()) return;
+
+      // The point of the background pass is that the app the user keeps is the
+      // improved one. It used to sit behind an "Apply" button nobody pressed, so
+      // every shipped app stayed the raw first pass. Adopt it automatically as
+      // long as the user has not started editing in the meantime.
+      final untouched = _htmlController.text.trim() == firstHtml.trim();
+      if (untouched) {
+        _adoptImproved(current);
+        _snack('App improved: layout, states and design system applied.');
+      } else {
         setState(() {
           _pendingImprovedHtml = current;
           _pendingImprovementNote =
@@ -794,6 +856,22 @@ class CreateScreenState extends State<CreateScreen> {
     final html = _pendingImprovedHtml;
     if (html == null) return;
     _useProject(_currentProject(), html);
+  }
+
+  /// Replaces the app in the editor with an improved version, without the
+  /// "project loaded" ceremony of [_useProject] (the project did not change,
+  /// only the document).
+  void _adoptImproved(String html) {
+    final clean = DevTextSanitizer.removeDevText(html);
+    setState(() {
+      _selectedHtml = clean;
+      _htmlController.text = clean;
+      _runtimeCheckedHtml = null;
+      _runtimeReport = null;
+      _pendingImprovedHtml = null;
+      _pendingImprovementNote = null;
+    });
+    _refreshBridgeIssues(clean);
   }
 
   void _dismissPendingImprovement() {
@@ -866,7 +944,7 @@ class CreateScreenState extends State<CreateScreen> {
         ));
       }
       final systemPrompt = await PromptBuilder.getSystemPrompt();
-      final response = await AiService.generate(
+      final response = await _generateDocument(
         provider: provider,
         systemPrompt: systemPrompt,
         messages: messages,
@@ -917,15 +995,24 @@ class CreateScreenState extends State<CreateScreen> {
         ChatMessage(role: 'user', content: UiAuditor.buildPolishMessage(issues)),
       ];
       final systemPrompt = await PromptBuilder.getSystemPrompt();
-      final response = await AiService.generate(
+      final response = await _generateDocument(
         provider: provider,
         systemPrompt: systemPrompt,
         messages: messages,
       );
       final polished = _stripMarkdownFences(response);
       if (!polished.trim().startsWith('<')) return html;
-      // Never replace working UI with a rewrite that fixes fewer audit rules.
-      if (UiAuditor.audit(polished).length >= issues.length) return html;
+      // Never replace working UI with a worse one. "Better" means: it fixes more
+      // audit rules, or it keeps the rules and adds real application structure
+      // (screens, persistence, chart, empty state, search, theme). Without the
+      // second half, a rewrite that added navigation but touched one cosmetic
+      // rule was discarded, so structure never improved.
+      final after = UiAuditor.audit(polished).length;
+      final gainedStructure =
+          UiAuditor.structureScore(polished) > UiAuditor.structureScore(html);
+      if (after >= issues.length && !(after <= issues.length && gainedStructure)) {
+        return html;
+      }
       if (!background && mounted && genId == _genId) {
         _conversation.add(ChatMessage(role: 'assistant', content: polished));
       }

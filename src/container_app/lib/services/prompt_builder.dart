@@ -95,9 +95,9 @@ class PromptBuilder {
     buf.writeln();
     buf.writeln('Core rules (in case you cannot fetch):');
     buf.writeln('- Return ONLY the complete HTML file. First char `<`, last char `>`. No fences, no prose.');
-    buf.writeln('- Wait for the bridge with a poll: `function _init(){if(typeof iappyx===\'undefined\'){setTimeout(_init,50);return}onReady()}; window.addEventListener(\'load\',function(){setTimeout(_init,200)})`.');
-    buf.writeln('- Use `iappyx.save(k,v)`/`iappyx.load(k)` for storage (NOT localStorage).');
-    buf.writeln('- Use `iappyx.httpClient.request(optsJson, cbId)` for external APIs (fetch() fails from file://).');
+    buf.writeln('- `window.iappyx` exists before your first line of script - call it directly. Do NOT poll for it or gate the first render on an init function; that is the classic black screen.');
+    buf.writeln('- Use `iappyx.save(k,v)`/`iappyx.load(k)` for storage; `localStorage` is available too but the bridge store survives app updates.');
+    buf.writeln('- `fetch()` works for files bundled in the app (same origin). For external APIs use `iappyx.httpClient.request(optsJson, cbId)`.');
     buf.writeln('- No `alert()`/`confirm()`/`prompt()` — they are blocked in WebView; use HTML modals.');
     buf.writeln('- Do NOT invent iappyx.* methods. If a capability is not in the spec, it does not exist.');
     if (update) {

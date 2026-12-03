@@ -89,6 +89,37 @@ APPLIX_KIT=<old-kit.js> node tools/e2e/kit-sheets.js   # must FAIL
 node tools/e2e/kit-sheets.js                           # must PASS
 ```
 
+
+### Generation quality is a gate, not a hope
+
+The pipeline has two deterministic promises and one measured one:
+
+1. **A cut-off answer is completed, never shipped.** Providers stop at
+   `max_tokens`. `DocumentCompletion` + `GenerationEngine` read
+   `stop_reason`/`finish_reason`, ask for the exact continuation and stitch it.
+   `create_screen` routes *every* whole-document call through
+   `_generateDocument`, so no path can bypass it. Tests:
+   `dart run test/document_completion_test.dart`,
+   `dart run test/generation_engine_test.dart`.
+2. **Deterministic repairs run on the path preview and APK share.**
+   `DocumentRepair.apply()` is called from `ScriptSanitizer.normalize`, so the
+   kit script, viewport, theme color and root height are fixed once for every
+   surface. Test: `dart run test/document_repair_test.dart`.
+3. **Quality is measured, not asserted.** `node tools/quality/benchmark.js`
+   scores any app on a 10-point rubric (navigation, dashboard, chart, list,
+   empty state, form, persistence, search, theme, renders clean) and runs each
+   app through the real pipeline. `docs/QUALITY.md` explains the rubric.
+
+The system prompt ends with `assets/starters/reference.html` verbatim - a
+complete app with navigation, a validated sheet, search, delete confirmation, a
+chart, a theme switch and persistence. `tools/check_starter_template.py` fails if
+the prompt copy and the shipped file differ. Do not replace it with a toy
+skeleton: that is exactly how generated apps became single-screen pages.
+
+`mountScreens(root, { active })` is the only supported way to switch screens
+(`<section class="ax-screen" data-screen="id">`). `tools/e2e/kit-screens.js`
+pins it.
+
 ### Overlay helpers are a single API
 
 Generated apps call `openSheet()`, `closeAllSheets()` and `hasOpenSheet()`.

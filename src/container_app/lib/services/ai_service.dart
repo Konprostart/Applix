@@ -3,7 +3,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/ai_provider.dart';
+import 'ai_reply.dart';
+import 'document_completion.dart';
 import 'openai_compatible.dart';
+
+export 'ai_reply.dart';
 
 class AiService {
   /// Keeps a chat history bounded. Every message carries the whole app code,
@@ -52,6 +56,22 @@ class AiService {
     required String systemPrompt,
     required List<ChatMessage> messages,
   }) async {
+    final reply = await generateReply(
+      provider: provider,
+      systemPrompt: systemPrompt,
+      messages: messages,
+    );
+    return reply.text;
+  }
+
+  /// Like [generate], but also reports whether the answer was cut off by the
+  /// provider's output-token ceiling. The generator continues a cut-off answer
+  /// instead of shipping a half-written document.
+  static Future<AiReply> generateReply({
+    required AiProvider provider,
+    required String systemPrompt,
+    required List<ChatMessage> messages,
+  }) async {
     return _withRetry(() {
       if (provider.id == 'anthropic') {
         return _callAnthropic(provider, systemPrompt, messages);
@@ -65,7 +85,7 @@ class AiService {
   }
 
   /// Retry on transient connection errors (reset by peer, timeout).
-  static Future<String> _withRetry(Future<String> Function() call, {int maxRetries = 2}) async {
+  static Future<AiReply> _withRetry(Future<AiReply> Function() call, {int maxRetries = 2}) async {
     for (var attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         return await call();
@@ -187,7 +207,7 @@ class AiService {
 
   // ── Anthropic ──
 
-  static Future<String> _callAnthropic(AiProvider provider, String systemPrompt, List<ChatMessage> messages) async {
+  static Future<AiReply> _callAnthropic(AiProvider provider, String systemPrompt, List<ChatMessage> messages) async {
     final body = jsonEncode({
       'model': provider.selectedModel,
       'max_tokens': 16000,
@@ -222,6 +242,8 @@ class AiService {
     }
 
     final data = jsonDecode(response.body);
+    final stopReason = data is Map ? data['stop_reason'] as String? : null;
+    final truncated = isTruncatedFinishReason(stopReason);
     final content = data['content'];
     if (content is List) {
       final texts = <String>[];
@@ -231,14 +253,17 @@ class AiService {
           if (text is String && text.trim().isNotEmpty) texts.add(text.trim());
         }
       }
-      if (texts.isNotEmpty) return texts.join('\n');
+      if (texts.isNotEmpty) {
+        return AiReply(texts.join('\n'),
+            truncated: truncated, finishReason: stopReason);
+      }
     }
     throw Exception('The AI returned no text content.');
   }
 
   // ── OpenRouter ──
 
-  static Future<String> _callOpenRouter(AiProvider provider, String systemPrompt, List<ChatMessage> messages) async {
+  static Future<AiReply> _callOpenRouter(AiProvider provider, String systemPrompt, List<ChatMessage> messages) async {
     final allMessages = [
       {'role': 'system', 'content': systemPrompt},
       ...messages.map((m) => {'role': m.role, 'content': m.content}),
@@ -274,13 +299,17 @@ class AiService {
     final first = choices.first;
     if (first is! Map) throw Exception('Unexpected response from API');
     final text = contentFromMessage(first['message']);
-    if (text.isNotEmpty) return text;
+    final reason = first['finish_reason'] as String?;
+    if (text.isNotEmpty) {
+      return AiReply(text,
+          truncated: isTruncatedFinishReason(reason), finishReason: reason);
+    }
     throw Exception('The AI returned no text content.');
   }
 
   // ── OpenAI-compatible (Ollama, LM Studio, vLLM, ...) ──
 
-  static Future<String> _callOpenAICompatible(AiProvider provider, String systemPrompt, List<ChatMessage> messages) async {
+  static Future<AiReply> _callOpenAICompatible(AiProvider provider, String systemPrompt, List<ChatMessage> messages) async {
     final allMessages = [
       {'role': 'system', 'content': systemPrompt},
       ...messages.map((m) => {'role': m.role, 'content': m.content}),
@@ -314,7 +343,11 @@ class AiService {
     final first = choices.first;
     if (first is! Map) throw Exception('Unexpected response from API');
     final text = contentFromMessage(first['message']);
-    if (text.isNotEmpty) return text;
+    final reason = first['finish_reason'] as String?;
+    if (text.isNotEmpty) {
+      return AiReply(text,
+          truncated: isTruncatedFinishReason(reason), finishReason: reason);
+    }
     throw Exception('The AI returned no text content.');
   }
 }

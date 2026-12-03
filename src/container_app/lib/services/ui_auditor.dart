@@ -137,7 +137,8 @@ class UiAuditor {
   static const kitApi = <String>{
     'toast', 'showError', 'openSheet', 'closeAllSheets', 'hasOpenSheet',
     'confirmDialog', 'mountTabs', 'mountBottomNav', 'mountSegmented',
-    'stagger', 'icon', 'mountIcons', 'sparkline', 'barChart', 'donut',
+    'mountScreens', 'stagger', 'icon', 'mountIcons', 'sparkline', 'barChart',
+    'donut',
   };
 
   /// Names that look like a kit overlay helper but are not on the API. The
@@ -222,6 +223,52 @@ class UiAuditor {
     return m?.group(1) ?? m?.group(2) ?? m?.group(3);
   }
 
+  /// How much professional application structure [html] has, as a small count of
+  /// independent signals (0-6).
+  ///
+  /// The polish pass used to accept a rewrite only when it fixed *more audit
+  /// violations*, which meant a rewrite that added real navigation, persistence
+  /// or a chart but left one cosmetic rule alone was thrown away. This score is
+  /// the second half of that gate: structure may never get worse either.
+  static int structureScore(String html) {
+    final lower = html.toLowerCase();
+    var score = 0;
+    // Screens: an explicit router or several screen containers.
+    if (lower.contains('mountscreens(') ||
+        RegExp(r'class="[^"]*\bax-screen\b').allMatches(lower).length >= 2) {
+      score++;
+    }
+    // Persistence with a read and a write.
+    if ((lower.contains('iappyx.save') || lower.contains('applix.save')) &&
+        (lower.contains('iappyx.load') || lower.contains('applix.load'))) {
+      score++;
+    }
+    // A real chart.
+    if (lower.contains('donut(') ||
+        lower.contains('barchart(') ||
+        lower.contains('sparkline(') ||
+        lower.contains('<canvas') ||
+        lower.contains('ax-chart')) {
+      score++;
+    }
+    // An empty state.
+    if (lower.contains('ax-empty')) score++;
+    // Search or filters.
+    if (lower.contains('ax-search') ||
+        lower.contains('type="search"') ||
+        lower.contains('ax-segmented') ||
+        lower.contains('ax-chip')) {
+      score++;
+    }
+    // Theme handling.
+    if (lower.contains('data-applix-theme') ||
+        lower.contains('prefers-color-scheme') ||
+        lower.contains('theme-color')) {
+      score++;
+    }
+    return score;
+  }
+
   /// Formats the violations for an AI repair prompt.
   static String formatIssues(List<UiViolation> issues) {
     if (issues.isEmpty) return '';
@@ -240,6 +287,17 @@ class UiAuditor {
     buffer.writeln('and return the complete updated HTML file:');
     buffer.writeln();
     buffer.write(formatIssues(issues));
+    buffer.writeln();
+    buffer.writeln('While you are in the file, make sure it follows the professional app');
+    buffer.writeln('structure, without removing anything that already works:');
+    buffer.writeln('- one container with <section class="ax-screen" data-screen="id">');
+    buffer.writeln('  screens switched by mountScreens(), not by ad-hoc booleans');
+    buffer.writeln('- a dashboard first screen with totals (.ax-num) and a real chart');
+    buffer.writeln('- a record list (.ax-list/.ax-row) with an .ax-empty state');
+    buffer.writeln('- a create form in openSheet() that validates and calls showError()');
+    buffer.writeln('- iappyx.save() on every mutation and iappyx.load() on start');
+    buffer.writeln('- search or filters when the list can exceed five rows');
+    buffer.writeln('- a settings screen with a dark/light switch');
     return buffer.toString();
   }
 }

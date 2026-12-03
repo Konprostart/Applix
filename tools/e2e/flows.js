@@ -192,6 +192,72 @@ const flows = {
     return { ok, detail: steps.join(' | ') };
   },
 
+  // The professional reference template: navigation, a validated sheet, search,
+  // delete behind a confirm dialog and a theme switch. This is the app the
+  // system prompt shows the model as its structural example, so it has to work.
+  async 'starter/reference'(window) {
+    const doc = window.document;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const steps = [];
+    const press = (sel) => click(window, sel);
+
+    const startCount = doc.querySelectorAll('#list li').length;
+
+    // Navigation: the settings screen is reachable and only one is visible.
+    press('#go-settings');
+    const inSettings = doc.querySelector('[data-screen="settings"]').classList.contains('is-active');
+    const homeHidden = doc.querySelector('[data-screen="home"]').style.display === 'none';
+    steps.push(`settings=${inSettings && homeHidden}`);
+    press('.ax-bottom-nav__item');
+    const backHome = doc.querySelector('[data-screen="home"]').classList.contains('is-active');
+    steps.push(`back=${backHome}`);
+
+    // The add sheet validates before it saves.
+    press('#add');
+    await sleep(120);            // the sheet opens on the next frame
+    const sheetOpen = !!doc.querySelector('.ax-sheet-backdrop--show');
+    const saveBtn = Array.from(doc.querySelectorAll('.ax-sheet__actions button'))
+      .find((b) => /save/i.test(b.textContent));
+    saveBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(120);
+    const stayedOpen = !!doc.querySelector('.ax-sheet-backdrop--show');
+    steps.push(`validates=${sheetOpen && stayedOpen}`);
+
+    // A real entry is added and appears in the list.
+    const title = doc.querySelector('#f-title');
+    const amount = doc.querySelector('#f-amount');
+    title.value = 'Client dinner';
+    amount.value = '64.50';
+    saveBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(320);
+    const added = doc.querySelectorAll('#list li').length === startCount + 1;
+    const closed = !doc.querySelector('.ax-sheet-backdrop--show');
+    const hasNew = /Client dinner/.test(doc.getElementById('list').textContent);
+    steps.push(`added=${added && hasNew} closed=${closed}`);
+
+    // Search narrows the list and the empty state appears when nothing matches.
+    type(window, '#q', 'Client dinner');
+    const filtered = doc.querySelectorAll('#list li').length;
+    type(window, '#q', 'zzzz-no-match');
+    const emptyShown = !doc.getElementById('empty').hidden;
+    type(window, '#q', '');
+    steps.push(`search=${filtered === 1} empty=${emptyShown}`);
+
+    // Theme toggle changes the document attribute the kit tokens read.
+    press('#go-settings');
+    const beforeTheme = doc.documentElement.getAttribute('data-applix-theme');
+    press('#theme');
+    const afterTheme = doc.documentElement.getAttribute('data-applix-theme');
+    steps.push(`theme=${beforeTheme}->${afterTheme}`);
+
+    return {
+      ok: inSettings && homeHidden && backHome && sheetOpen && stayedOpen &&
+        added && closed && hasNew && filtered === 1 && emptyShown &&
+        beforeTheme !== afterTheme,
+      detail: steps.join(' | '),
+    };
+  },
+
   // The same close helper with no kit on the page at all: the runtime guard
   // must provide a real implementation instead of letting the click throw.
   '09-sheets-no-kit'(window) {

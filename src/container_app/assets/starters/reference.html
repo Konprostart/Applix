@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en" data-applix-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0B0B12">
+<title>Ledger</title>
+<script src="applix-ui.js"></script>
+<style>
+  body { margin: 0; background: var(--ax-bg); color: var(--ax-text);
+         font-family: system-ui, Roboto, sans-serif; }
+  .page { padding: calc(16px + var(--ax-safe-top)) 16px calc(96px + var(--ax-safe-bottom));
+          max-width: 720px; margin: 0 auto; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .muted { color: var(--ax-text-dim); font-size: 13px; }
+  .item { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; }
+  .item h3 { margin: 0; font-size: 15px; font-weight: 600; }
+  .item p { margin: 2px 0 0; font-size: 12px; color: var(--ax-text-faint); }
+  .amt { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .field { display: grid; gap: 6px; margin-bottom: 14px; }
+  .field label { font-size: 13px; font-weight: 600; color: var(--ax-text-dim); }
+  .summary { font-size: 30px; font-weight: 700; letter-spacing: -.02em; margin: 1px 0 0; }
+</style>
+</head>
+<body>
+<div class="ax-appbar">
+  <div class="ax-appbar__title">Ledger</div>
+  <button class="ax-icon-btn" id="go-settings" type="button" aria-label="Settings">
+    <span data-ax-icon="settings"></span>
+  </button>
+</div>
+
+<div class="page" id="screens">
+  <section class="ax-screen" data-screen="home">
+    <div class="ax-card">
+      <div class="row">
+        <div>
+          <span class="muted">Total this month</span>
+          <p class="summary" id="total">&euro;0.00</p>
+        </div>
+        <div id="chart" aria-hidden="true"></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <span class="muted">Entries <strong id="count" style="color:var(--ax-text)">0</strong></span>
+        <span class="muted">Largest <strong id="largest" style="color:var(--ax-text)">&euro;0.00</strong></span>
+      </div>
+    </div>
+
+    <div class="ax-search" style="margin:14px 0">
+      <input class="ax-input" id="q" type="search" placeholder="Search entries" autocomplete="off">
+    </div>
+
+    <ul class="ax-list" id="list"></ul>
+    <div class="ax-empty" id="empty" hidden>
+      <strong>Nothing here yet</strong>
+      <span>Tap the + button to add your first entry.</span>
+    </div>
+  </section>
+
+  <section class="ax-screen" data-screen="settings">
+    <div class="ax-card">
+      <div class="row">
+        <span>Appearance</span>
+        <button class="ax-btn ax-btn--secondary" id="theme" type="button">Light</button>
+      </div>
+    </div>
+    <div class="ax-card" style="margin-top:12px">
+      <div class="row">
+        <span>Clear all entries</span>
+        <button class="ax-btn ax-btn--danger" id="clear" type="button">Clear</button>
+      </div>
+    </div>
+    <p class="muted" style="margin-top:12px">Everything is stored on this device.</p>
+  </section>
+</div>
+
+<nav id="nav"></nav>
+<button class="ax-fab" id="add" type="button" aria-label="Add entry">
+  <span data-ax-icon="plus"></span>
+</button>
+
+<script>
+(function () {
+  'use strict';
+
+  var KEY = 'ledger.v1';
+  // SEED: realistic first-run records, not "Item 1".
+  var SEED = [
+    { id: 's1', title: 'Studio rent', amount: 720, category: 'Office' },
+    { id: 's2', title: 'Train pass', amount: 49.9, category: 'Travel' },
+    { id: 's3', title: 'Team lunch', amount: 86.4, category: 'Food' }
+  ];
+
+  var state = { items: [], query: '', screen: 'home' };
+  var screens = null;
+
+  function load() {
+    try {
+      var raw = iappyx.load(KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) return parsed;
+    } catch (err) {
+      showError('Could not read saved data: ' + err.message);
+    }
+    return SEED.slice();
+  }
+
+  function save() {
+    try {
+      iappyx.save(KEY, JSON.stringify(state.items));
+    } catch (err) {
+      showError('Could not save: ' + err.message);
+    }
+  }
+
+  function money(value) {
+    return '\u20AC' + Number(value || 0).toFixed(2);
+  }
+
+  function total() {
+    return state.items.reduce(function (sum, item) { return sum + Number(item.amount || 0); }, 0);
+  }
+
+  function visible() {
+    var q = state.query.trim().toLowerCase();
+    if (!q) return state.items;
+    return state.items.filter(function (item) {
+      return (item.title + ' ' + item.category).toLowerCase().indexOf(q) >= 0;
+    });
+  }
+
+  function uid() {
+    return 'i-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function render() {
+    var list = document.getElementById('list');
+    var rows = visible();
+    var sum = total();
+
+    document.getElementById('total').textContent = money(sum);
+    document.getElementById('count').textContent = String(state.items.length);
+    document.getElementById('largest').textContent = money(
+      state.items.reduce(function (max, item) { return Math.max(max, Number(item.amount || 0)); }, 0));
+
+    var chart = document.getElementById('chart');
+    chart.textContent = '';
+    var share = Math.min(100, Math.round((sum / 1500) * 100));
+    chart.appendChild(donut(share, { label: share + '%' }));
+
+    list.textContent = '';
+    rows.forEach(function (item) {
+      var li = document.createElement('li');
+      li.className = 'ax-card item ax-anim-in';
+
+      var main = document.createElement('div');
+      var title = document.createElement('h3');
+      title.textContent = item.title;
+      var meta = document.createElement('p');
+      meta.textContent = item.category;
+      main.appendChild(title);
+      main.appendChild(meta);
+
+      var amount = document.createElement('span');
+      amount.className = 'amt';
+      amount.textContent = money(item.amount);
+
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ax-icon-btn';
+      del.setAttribute('aria-label', 'Delete ' + item.title);
+      del.appendChild(icon('trash', { size: 16 }));
+      del.addEventListener('click', function () { remove(item); });
+
+      li.appendChild(main);
+      li.appendChild(amount);
+      li.appendChild(del);
+      list.appendChild(li);
+    });
+
+    var empty = document.getElementById('empty');
+    empty.hidden = rows.length > 0;
+    list.style.display = rows.length ? '' : 'none';
+  }
+
+  function addEntry() {
+    var form = document.createElement('div');
+
+    var titleField = document.createElement('div');
+    titleField.className = 'field';
+    var titleLabel = document.createElement('label');
+    titleLabel.textContent = 'Description';
+    titleLabel.setAttribute('for', 'f-title');
+    var titleInput = document.createElement('input');
+    titleInput.id = 'f-title';
+    titleInput.className = 'ax-input';
+    titleInput.placeholder = 'Coffee with a client';
+    titleField.appendChild(titleLabel);
+    titleField.appendChild(titleInput);
+
+    var amountField = document.createElement('div');
+    amountField.className = 'field';
+    var amountLabel = document.createElement('label');
+    amountLabel.textContent = 'Amount';
+    amountLabel.setAttribute('for', 'f-amount');
+    var amountInput = document.createElement('input');
+    amountInput.id = 'f-amount';
+    amountInput.className = 'ax-input';
+    amountInput.type = 'number';
+    amountInput.inputMode = 'decimal';
+    amountInput.step = '0.01';
+    amountInput.placeholder = '0.00';
+    amountField.appendChild(amountLabel);
+    amountField.appendChild(amountInput);
+
+    var categoryField = document.createElement('div');
+    categoryField.className = 'field';
+    var categoryLabel = document.createElement('label');
+    categoryLabel.textContent = 'Category';
+    categoryLabel.setAttribute('for', 'f-cat');
+    var categorySelect = document.createElement('select');
+    categorySelect.id = 'f-cat';
+    categorySelect.className = 'ax-input ax-select';
+    ['Office', 'Travel', 'Food', 'Other'].forEach(function (name) {
+      var option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      categorySelect.appendChild(option);
+    });
+    categoryField.appendChild(categoryLabel);
+    categoryField.appendChild(categorySelect);
+
+    form.appendChild(titleField);
+    form.appendChild(amountField);
+    form.appendChild(categoryField);
+
+    openSheet({
+      title: 'New entry',
+      content: form,
+      actions: [
+        { label: 'Cancel', kind: 'ghost' },
+        {
+          label: 'Save',
+          close: false,
+          onClick: function () {
+            var title = titleInput.value.trim();
+            var amount = Number(amountInput.value);
+            if (!title) {
+              showError('Give the entry a description.');
+              titleInput.focus();
+              return;
+            }
+            if (!isFinite(amount) || amount <= 0) {
+              showError('Enter an amount greater than zero.');
+              amountInput.focus();
+              return;
+            }
+            state.items.unshift({
+              id: uid(),
+              title: title,
+              amount: Math.round(amount * 100) / 100,
+              category: categorySelect.value
+            });
+            save();
+            render();
+            toast('Saved');
+            closeAllSheets();
+          }
+        }
+      ]
+    });
+  }
+
+  function remove(item) {
+    confirmDialog({
+      title: 'Delete entry?',
+      message: item.title + ' \u00B7 ' + money(item.amount),
+      confirmLabel: 'Delete',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      state.items = state.items.filter(function (entry) { return entry.id !== item.id; });
+      save();
+      render();
+      toast('Deleted');
+    });
+  }
+
+  function theme() {
+    return document.documentElement.getAttribute('data-applix-theme') === 'light' ? 'light' : 'dark';
+  }
+
+  function setTheme(next) {
+    document.documentElement.setAttribute('data-applix-theme', next);
+    try { iappyx.save('ledger.theme', next); } catch (err) {}
+    var button = document.getElementById('theme');
+    if (button) button.textContent = next === 'light' ? 'Dark' : 'Light';
+  }
+
+  function start() {
+    state.items = load();
+    try { setTheme(iappyx.load('ledger.theme') === 'light' ? 'light' : 'dark'); }
+    catch (err) { setTheme('dark'); }
+
+    mountIcons(document);
+    screens = mountScreens(document.getElementById('screens'), { active: 'home' });
+    mountBottomNav(document.getElementById('nav'), {
+      items: [
+        { id: 'home', label: 'Ledger', icon: 'list' },
+        { id: 'settings', label: 'Settings', icon: 'settings' }
+      ],
+      active: 0,
+      onChange: function (item) { screens.show(item.id); }
+    });
+
+    document.getElementById('add').addEventListener('click', addEntry);
+    document.getElementById('go-settings').addEventListener('click', function () {
+      screens.show('settings');
+    });
+    document.getElementById('theme').addEventListener('click', function () {
+      setTheme(theme() === 'light' ? 'dark' : 'light');
+    });
+    document.getElementById('clear').addEventListener('click', function () {
+      confirmDialog({
+        title: 'Clear everything?',
+        message: 'Every entry will be removed from this device.',
+        confirmLabel: 'Clear all',
+        danger: true
+      }).then(function (ok) {
+        if (!ok) return;
+        state.items = [];
+        save();
+        render();
+        toast('Cleared');
+      });
+    });
+    document.getElementById('q').addEventListener('input', function (event) {
+      state.query = event.target.value;
+      render();
+    });
+
+    render();
+  }
+
+  try {
+    start();
+  } catch (err) {
+    document.getElementById('screens').innerHTML =
+      '<div class="ax-card"><strong>The app could not start</strong><p class="muted">' +
+      (err && err.message ? err.message : err) + '</p></div>';
+  }
+})();
+</script>
+</body>
+</html>

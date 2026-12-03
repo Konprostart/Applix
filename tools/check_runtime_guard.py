@@ -135,6 +135,24 @@ if "openHeadEnd" not in ui_kit_doc:
 if "HEAD_TAG" not in generator:
     errors.append("AppGenerator does not locate the real <head> tag")
 
+# The prompt is a runtime contract too. Both prompt surfaces once told the model
+# to poll for the bridge (the classic black screen) and that fetch() fails from
+# file:// (true of the old shells, false since the secure asset origin). A model
+# that follows stale instructions produces a broken app no guard can fix.
+prompt_files = {
+    "system_prompt.md": read(ROOT / "src/container_app/assets/system_prompt.md",
+                             "system prompt"),
+    "prompt_builder.dart": read(ROOT / "src/container_app/lib/services/prompt_builder.dart",
+                                "prompt builder"),
+}
+for name, text in prompt_files.items():
+    if "iappyx is not defined" in text and "poll" in text.lower():
+        errors.append(f"{name} still tells the model to poll for the bridge")
+    if re.search(r"setTimeout\(_?init,", text):
+        errors.append(f"{name} contains a bridge polling init pattern")
+    if "fetch() fails from file://" in text:
+        errors.append(f"{name} still claims fetch() fails from file://")
+
 if errors:
     print("Runtime guard check failed:", file=sys.stderr)
     for error in errors:
