@@ -61,7 +61,12 @@ void main() {
       expect(project.isMultiFile, isTrue);
       expect(project.entry, 'index.html');
       expect(project.files['src/app.js'], 'console.log(1);\n');
-      expect(project.entryHtml, contains('<html><body>'));
+      // The entry keeps its document shape. The sanitizer may add a <head>
+      // (deterministic repairs: viewport, theme colour, kit script), so assert
+      // the parts that matter instead of adjacency.
+      expect(project.entryHtml, contains('<html>'));
+      expect(project.entryHtml, contains('<body>'));
+      expect(project.entryHtml, contains('<script src="src/app.js"></script>'));
       expect(project.entryHtml, contains('src="src/app.js"'));
       expect(project.validate(), isNull);
     });

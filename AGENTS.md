@@ -99,12 +99,12 @@ The pipeline has two deterministic promises and one measured one:
    `stop_reason`/`finish_reason`, ask for the exact continuation and stitch it.
    `create_screen` routes *every* whole-document call through
    `_generateDocument`, so no path can bypass it. Tests:
-   `dart run test/document_completion_test.dart`,
-   `dart run test/generation_engine_test.dart`.
+   `dart run tool/dart_checks/document_completion_check.dart`,
+   `dart run tool/dart_checks/generation_engine_check.dart`.
 2. **Deterministic repairs run on the path preview and APK share.**
    `DocumentRepair.apply()` is called from `ScriptSanitizer.normalize`, so the
    kit script, viewport, theme color and root height are fixed once for every
-   surface. Test: `dart run test/document_repair_test.dart`.
+   surface. Test: `dart run tool/dart_checks/document_repair_check.dart`.
 3. **Quality is measured, not asserted.** `node tools/quality/benchmark.js`
    scores any app on a 10-point rubric (navigation, dashboard, chart, list,
    empty state, form, persistence, search, theme, renders clean) and runs each

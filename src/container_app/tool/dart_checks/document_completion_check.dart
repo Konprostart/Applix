@@ -1,10 +1,10 @@
 // Unit tests for DocumentCompletion, the pure part of the truncation fix.
 //
 // These run without Flutter:
-//   dart run test/document_completion_test.dart
+//   dart run tool/dart_checks/document_completion_check.dart
 // (see tools/quality/run_dart_tests.sh). The file is plain Dart so the logic can
 // be verified in an environment that has no Flutter SDK.
-import '../lib/services/document_completion.dart';
+import '../../lib/services/document_completion.dart';
 
 int _failures = 0;
 int _checks = 0;

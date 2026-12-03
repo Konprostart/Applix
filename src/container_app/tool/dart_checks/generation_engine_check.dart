@@ -2,10 +2,10 @@
 // ceiling must be continued and stitched, not shipped as a broken app.
 //
 // Runs without Flutter (the engine is pure Dart):
-//   dart run test/generation_engine_test.dart
-import '../lib/models/ai_provider.dart';
-import '../lib/services/ai_reply.dart';
-import '../lib/services/generation_engine.dart';
+//   dart run tool/dart_checks/generation_engine_check.dart
+import '../../lib/models/ai_provider.dart';
+import '../../lib/services/ai_reply.dart';
+import '../../lib/services/generation_engine.dart';
 
 int _failures = 0;
 int _checks = 0;

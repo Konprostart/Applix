@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.19] - 2026-12-03
+
+Fixes what 0.9.18 got wrong on CI; the release run for 0.9.18 failed before
+producing an artifact, so no 0.9.18 APK was ever published.
+
+### Fixed
+- **Deterministic repairs no longer touch fragments.** `DocumentRepair.apply()`
+  returned a `<head>`-wrapped document for any input, which rewrote partial
+  documents the parse layer legitimately passes to the sanitizer (three
+  `AppProject.parseModelOutput` tests caught it). Repairs now require a real
+  document (`<!doctype`, `<html`); a fragment is returned byte-for-byte.
+- The starter-set test asserted an exact count of nine and failed once
+  `reference.html` was added; it now guards against the set shrinking and
+  asserts the reference starter is shipped.
+- The pure-Dart checks moved from `test/` to `tool/dart_checks/`. `flutter test`
+  collects everything matching `test/**/*_test.dart` and fails a suite that has
+  no `test()` calls, so keeping them there broke CI; they still run with plain
+  `dart run` (see `tools/quality/run_dart_checks.sh`).
+
 ## [0.9.18] - 2026-12-03
 
 Generated apps were technically working but read as prototypes rather than
@@ -73,8 +92,9 @@ the end of every prompt was a toy skeleton.
 - `tools/e2e/kit-screens.js` pins the screen router, negative-tested against the
   previous kit.
 - Dart unit tests that run without Flutter (`dart run`):
-  `document_completion_test.dart`, `generation_engine_test.dart`,
-  `document_repair_test.dart`.
+  `tool/dart_checks/document_completion_check.dart`,
+  `generation_engine_check.dart`, `document_repair_check.dart` - placed outside
+  `test/` so `flutter test` does not try to collect them.
 
 ### Measured
 - Built-in demo corpus (20-app sample, through the real pipeline): **71.5/100,

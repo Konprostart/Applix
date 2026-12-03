@@ -1,6 +1,6 @@
 // Deterministic document repairs. Runs without Flutter:
-//   dart run test/document_repair_test.dart
-import '../lib/services/document_repair.dart';
+//   dart run tool/dart_checks/document_repair_check.dart
+import '../../lib/services/document_repair.dart';
 
 int _failures = 0;
 int _checks = 0;
@@ -86,6 +86,16 @@ void main() {
   check('missing head gets one', nh.contains('<head>'), nh);
   check('missing head keeps the body', nh.contains('<p>x</p>'));
   check('missing head still loads the kit', nh.contains('applix-ui.js'));
+
+  // Fragments must be returned untouched: the parse layer hands the sanitizer
+  // partial documents, and wrapping them in a <head> rewrites the app's markup.
+  const fragment = '<p>x</p>';
+  check('a bare fragment is not restructured',
+      DocumentRepair.apply(fragment) == fragment, DocumentRepair.apply(fragment));
+  check('a body fragment is not restructured',
+      DocumentRepair.apply('<body><p>x</p></body>') == '<body><p>x</p></body>');
+  check('a document is repaired', DocumentRepair.apply(
+      '<!doctype html><html><head></head><body><p>x</p></body></html>').contains('theme-color'));
 
   print(_failures == 0
       ? 'document_repair: $_checks/$_checks passing'

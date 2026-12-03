@@ -23,9 +23,24 @@ class DocumentRepair {
   /// Default dark background used by the shell; also the audit's expected value.
   static const defaultThemeColor = '#0B0B12';
 
+  /// True when [html] is a whole document rather than a fragment.
+  ///
+  /// Repairs only make sense for a document. A fragment (`<p>x</p>`, a partial
+  /// body, a project entry that is assembled later) must be returned untouched:
+  /// wrapping it in a `<head>` would silently rewrite the app's markup, and the
+  /// parse layer legitimately hands fragments to the sanitizer.
+  static bool looksLikeDocument(String html) {
+    final start = html.trimLeft().toLowerCase();
+    return start.startsWith('<!doctype') || start.contains('<html');
+  }
+
   /// Applies every deterministic repair and returns the result.
+  ///
+  /// Returns [html] unchanged when it is not a whole document - see
+  /// [looksLikeDocument].
   static String apply(String html) {
     if (html.trim().isEmpty) return html;
+    if (!looksLikeDocument(html)) return html;
     var out = html;
     out = ensureKitScript(out);
     out = ensureViewportCover(out);

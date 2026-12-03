@@ -11,8 +11,16 @@ void main() {
         .toList()
       ..sort((a, b) => a.path.compareTo(b.path));
 
-    test('all nine starters are present', () {
-      expect(starters, hasLength(9));
+    // A floor, not an exact count: starters are additive (reference.html was
+    // added in 0.9.18 as the professional structural example). A shrinking set
+    // still fails, which is what this guards against.
+    test('the starter set does not shrink', () {
+      expect(starters.length, greaterThanOrEqualTo(9));
+    });
+
+    test('the professional reference starter is shipped', () {
+      final names = starters.map((f) => f.uri.pathSegments.last).toList();
+      expect(names, contains('reference.html'));
     });
 
     for (final file in starters) {

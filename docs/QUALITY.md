@@ -94,7 +94,7 @@ share, so they cannot diverge:
 - give `html, body` a full height so the WebView background cannot show through.
 
 Every repair is idempotent and additive. Covered by
-`src/container_app/test/document_repair_test.dart`.
+`src/container_app/tool/dart_checks/document_repair_check.dart`.
 
 ## 6. Truncation (`lib/services/document_completion.dart`, `generation_engine.dart`)
 
@@ -109,14 +109,14 @@ The generator now:
    `DocumentCompletion.maxContinuations`;
 4. reports when it is still incomplete instead of pretending the app is whole.
 
-Covered by `test/document_completion_test.dart` and
-`test/generation_engine_test.dart`, both runnable without Flutter:
+Covered by `tool/dart_checks/document_completion_check.dart` and
+`tool/dart_checks/generation_engine_check.dart`, both runnable without Flutter:
 
 ```bash
 cd src/container_app
-dart run test/document_completion_test.dart
-dart run test/generation_engine_test.dart
-dart run test/document_repair_test.dart
+dart run tool/dart_checks/document_completion_check.dart
+dart run tool/dart_checks/generation_engine_check.dart
+dart run tool/dart_checks/document_repair_check.dart
 ```
 
 ## 7. Keeping the prompt honest
