@@ -10,6 +10,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.21] - 2026-12-11
+
+Generation could fail *after* producing a perfectly good app, and the builder
+screen showed a developer console instead of a builder. Both are fixed, and the
+pipeline no longer silently replaces the user's request with Applix's template.
+
+### The P0: "the AI was interrupted halfway"
+
+A complete answer was misclassified as cut off, and the recovery path then
+corrupted it.
+
+- `DocumentCompletion.isIncomplete` classified the answer **before** removing a
+  wrapping markdown fence, and required the very last characters to be `</html>`.
+  A finished document returned as ```` ```html ... ``` ````, or followed by
+  "Let me know if you'd like changes", was therefore "truncated". It also counted
+  `<script` inside JavaScript string literals, so `var s = "<script>";` made a
+  complete app look unfinished.
+- The engine then spent its whole continuation budget asking a model to continue
+  a document that was already finished, **spliced the reply into the HTML**
+  (`...</html> The document is already complete.`), and finally threw *"the AI
+  output was cut off before the app was finished"* - so a good app was refused.
+- The inverse also existed: a fenced multi-file JSON project cut off inside a CSS
+  block was reported **complete**, because JSON was only recognised when the HTML
+  fragment inside it happened to contain both `<html` and `<body`.
+
+Now: the fence is stripped before classification, the answer shape decides
+(`answerKind.html` / `.json` / `.other`), trailing prose after `</html>` is
+tolerated, `<script>`/`<style>` balance is scanned tag-by-tag so string literals
+cannot unbalance it, and a refusal (`"The document is already complete."`) is
+never stitched into a document.
+
+### Nothing already generated is thrown away
+
+`GenerationEngine` used to let an exception during a continuation escape, losing
+every character produced so far. It now returns the accumulated text with a
+`GenerationFailure` (`network`, `timeout`, `malformed`, `refusal`,
+`budgetExhausted`, `cancelled`), records `finishReason`/`usage`/call count, and
+stops on user cancellation instead of starting another request. `create_screen`
+keeps the partial output and offers **Recover partial** instead of discarding it.
+
+### Provider handling
+
+- Output ceiling is per provider (`ProviderLimits`): 16000 for Anthropic and
+  OpenRouter, 8000 for OpenAI-compatible servers, overridable.
+- A server that rejects `max_tokens` with HTTP 400/422 is retried once at 4096
+  instead of failing before any text was produced.
+- `finish_reason`/`stop_reason` now also recognises `model_context_window_exceeded`
+  and `max_tokens_exceeded`; token usage is recorded for diagnostics.
+
+### The builder screen
+
+- New `GenerationLogPanel`: one collapsed row ("Technical details · N events ·
+  X KB") holding the provider trace, stage events, audit decisions and the whole
+  generated document. Collapsed by default, **never opened by a new event**,
+  height-capped at ~a third of the screen, collapsed again with one tap.
+- The generation status, project name, elapsed time and Cancel stay visible; the
+  error card is a complete sentence (no ellipsis) with **Details**, **Recover
+  partial** and **Retry**.
+- The AI conversation starts collapsed, and the composed request (tens of
+  kilobytes of contract, CSS and plan) is summarised as `Generation request ·
+  N KB · N lines` with a Copy button instead of being printed into the chat.
+
+### The user's request is the source of truth
+
+- `PromptBuilder.buildRequest` used to send the design contract, the style preset
+  CSS and the plan **before** the request, and closed with *"Apply every technical
+  requirement from the instructions above"*. The request is now first, verbatim,
+  labelled authoritative, and the contract is explicitly subordinate.
+- `AppPlan.toPromptBlock` no longer calls itself a "binding spec"; the planner
+  prompt no longer caps the app at 1-5 screens and no longer demands a chart from
+  every app; the plan is an expansion of the request.
+- `system_prompt.md` told the model to *"keep the reference's shape and replace
+  the domain"* and to use a multi-file project whenever there is more than one
+  screen (contradicting its own "deliberate, not automatic" rule). Both fixed:
+  the reference teaches techniques, and splitting follows the code.
+- `FunctionalityAudit.buildRepairMessage` and `UiAuditor.buildPolishMessage` no
+  longer force a dashboard, a chart, CRUD and a settings screen onto every app,
+  and both now receive the original request. They previously rewrote apps from a
+  list of audit findings with no idea what the user asked for.
+- New `UserRequirements`: extracts the explicit requirements of the prompt,
+  checks them against the final document, and drives one **targeted** repair that
+  names only what is missing and forbids removing what works.
+
+### Tests
+
+- `tool/dart_checks/generation_engine_check.dart`: 63 assertions covering every
+  provider termination shape, repeated continuations, network failure, timeout,
+  malformed answers, refusals, the continuation limit, cancellation and
+  duplicate-merge across boundaries.
+- `tool/dart_checks/user_requirements_check.dart`: 18 assertions, including a
+  removed feature being detected and an implemented one not being reported.
+- `test/generation_log_panel_test.dart` and
+  `test/generation_pipeline_fidelity_test.dart`: the panel is collapsed by
+  default, new events do not expand it, and the prompt keeps the user's words.
+
 ## [0.9.20] - 2026-12-04
 
 A generated app could render perfectly and do nothing. This release makes that

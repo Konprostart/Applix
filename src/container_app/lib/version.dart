@@ -1,5 +1,5 @@
 // GENERATED FILE - do not edit by hand.
 // Regenerate with: python3 tools/sync_version.py
 
-const String kAppVersion = '0.9.20';
-const int kAppVersionCode = 900020;
+const String kAppVersion = '0.9.21';
+const int kAppVersionCode = 900021;

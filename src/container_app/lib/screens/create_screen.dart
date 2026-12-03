@@ -42,6 +42,7 @@ import '../services/ui_auditor.dart';
 import '../services/functionality_audit.dart';
 import '../services/settings_service.dart';
 import '../widgets/build_log.dart';
+import '../widgets/generation_log_panel.dart';
 import '../widgets/generate_result_view.dart';
 import '../models/app_theme.dart';
 import '../models/icon_config.dart';
@@ -59,6 +60,7 @@ import '../services/app_project.dart';
 import '../services/script_sanitizer.dart';
 import '../services/ui_kit.dart';
 import '../services/app_plan.dart';
+import '../services/user_requirements.dart';
 import '../services/app_patch.dart';
 import '../services/runtime_probe.dart';
 import '../services/runtime_qa.dart';
@@ -109,15 +111,18 @@ class CreateScreenState extends State<CreateScreen> {
   // Bundled app files (databases, JSON, images, etc.)
   List<Map<String, dynamic>> _bundleFiles = [];
   List<Map<String, dynamic>> _projectFiles = [];
+
   /// Files of a multi-file AI project (modules, styles, ...).
   Map<String, String> _extraFiles = {};
+
   /// The HTML that passed the WebView runtime check, so Build does not open
   /// the verifier again for unchanged code.
   String? _runtimeCheckedHtml;
   RuntimeReport? _runtimeReport;
   bool _projectExpanded = false;
   bool _bundleExpanded = false;
-  String? _pendingShowcaseBundleId; // set when loading a showcase app with resources
+  String?
+      _pendingShowcaseBundleId; // set when loading a showcase app with resources
 
   // AI generation
   String _genMethod = ''; // 'api', 'manual'
@@ -134,8 +139,10 @@ class CreateScreenState extends State<CreateScreen> {
   List<BridgeIssue> _bridgeIssues = [];
   bool _backgroundBusy = false;
   String _backgroundStage = '';
+
   /// Real pipeline stage shown on the generating overlay (no raw code).
   String _genStage = '';
+
   /// Shows the read-only Code tab on results (toggled in Settings > About).
   bool _developerMode = false;
   String? _pendingImprovedHtml;
@@ -145,6 +152,49 @@ class CreateScreenState extends State<CreateScreen> {
   /// The app is shown anyway, but the result screen says so instead of pretending
   /// the output is complete.
   bool _lastGenerationIncomplete = false;
+
+  /// The technical trace shown in the collapsible panel. Console-grade detail
+  /// stays here and never in the main builder UI.
+  final List<GenerationLogEntry> _genLog = [];
+
+  /// Text produced by a generation that did not finish. Kept so the user can
+  /// recover it instead of losing minutes of provider time.
+  String? _lastPartialHtml;
+
+  /// Expansion state of the technical panel. Collapsed by default, and only a
+  /// deliberate tap changes it - never a new log line.
+  bool _showGenLog = false;
+
+  /// The chat transcript starts collapsed: the composed request alone is tens of
+  /// kilobytes, and showing it pushed the generation controls off screen.
+  bool _convExpanded = false;
+
+  /// The user's description exactly as typed, kept for the whole pipeline.
+  ///
+  /// Every later stage (planner, repair, polish, requirement checks) reads this
+  /// instead of reconstructing the task from the current code. Losing it is what
+  /// let a rewrite silently replace the request with a generic template.
+  String _originalPrompt = '';
+
+  /// Explicit requirements extracted from [_originalPrompt], in order.
+  List<UserRequirement> _requirements = const [];
+
+  /// Appends one line to the technical panel. Never expands it.
+  void _addGenLog(String message,
+      {GenerationLogLevel level = GenerationLogLevel.info}) {
+    if (!mounted) return;
+    setState(() => _genLog.add(GenerationLogEntry(message, level: level)));
+  }
+
+  int _countLines(String text) => text.isEmpty ? 0 : text.split('\n').length;
+
+  void _clearGenLog() {
+    if (!mounted) return;
+    setState(() {
+      _genLog.clear();
+      _lastPartialHtml = null;
+    });
+  }
 
   @override
   void initState() {
@@ -183,7 +233,9 @@ class CreateScreenState extends State<CreateScreen> {
     super.dispose();
   }
 
-  void _addLog(String msg) { if (mounted) setState(() => _log.add(msg)); }
+  void _addLog(String msg) {
+    if (mounted) setState(() => _log.add(msg));
+  }
 
   /// Keeps the AI conversation bounded - every message carries the full app code.
   void _trimConversation() {
@@ -225,21 +277,27 @@ class CreateScreenState extends State<CreateScreen> {
     if (app.iconConfig.isNotEmpty) {
       try {
         _iconConfig = IconConfig.fromJsonString(app.iconConfig);
-      _appTheme = AppTheme.fromJsonString(app.appTheme);
+        _appTheme = AppTheme.fromJsonString(app.appTheme);
       } catch (_) {
         _iconConfig = IconConfig.defaultFor(app.name);
       }
     } else {
       _iconConfig = IconConfig.fromLegacy(
-        emoji: app.emoji, emojiScale: app.emojiScale,
-        emojiOffsetX: app.emojiOffsetX, emojiOffsetY: app.emojiOffsetY,
+        emoji: app.emoji,
+        emojiScale: app.emojiScale,
+        emojiOffsetX: app.emojiOffsetX,
+        emojiOffsetY: app.emojiOffsetY,
         appName: app.name,
       );
     }
 
-    final type = app.appType.isNotEmpty ? app.appType
-        : app.templateId.isNotEmpty ? 'demo'
-        : app.description.startsWith('Web app: ') ? 'web' : 'ai';
+    final type = app.appType.isNotEmpty
+        ? app.appType
+        : app.templateId.isNotEmpty
+            ? 'demo'
+            : app.description.startsWith('Web app: ')
+                ? 'web'
+                : 'ai';
 
     if (type == 'web') {
       _urlController.text = app.description.replaceFirst('Web app: ', '');
@@ -262,7 +320,8 @@ class CreateScreenState extends State<CreateScreen> {
       _isBuilding = false;
       _showBuildLog = false;
       _nameController.clear();
-      _urlController.clear(); _urlError = null;
+      _urlController.clear();
+      _urlError = null;
       _descController.clear();
       _htmlController.clear();
       _generatedPrompt = '';
@@ -271,7 +330,7 @@ class CreateScreenState extends State<CreateScreen> {
       _firebaseConfig = '';
       _selectedDemoId = null;
       _iconConfig = IconConfig();
-    _appTheme = const AppTheme();
+      _appTheme = const AppTheme();
       _descExpanded = true;
       _promptVisible = false;
       _promptExpanded = false;
@@ -297,7 +356,8 @@ class CreateScreenState extends State<CreateScreen> {
   }
 
   IconConfig _ensureIconConfig(String label) {
-    if (_iconConfig.elements.isEmpty) _iconConfig = IconConfig.defaultFor(label);
+    if (_iconConfig.elements.isEmpty)
+      _iconConfig = IconConfig.defaultFor(label);
     return _iconConfig;
   }
 
@@ -307,7 +367,8 @@ class CreateScreenState extends State<CreateScreen> {
     final result = await Navigator.push<AppTheme>(
       context,
       MaterialPageRoute(
-        builder: (_) => SplashSettingsScreen(theme: _appTheme, icon: _iconConfig),
+        builder: (_) =>
+            SplashSettingsScreen(theme: _appTheme, icon: _iconConfig),
       ),
     );
     if (result != null) setState(() => _appTheme = result);
@@ -321,7 +382,8 @@ class CreateScreenState extends State<CreateScreen> {
       final provider = _activeProvider ?? AiProvider.anthropic();
       final result = await Navigator.push<AiProvider>(
         context,
-        MaterialPageRoute(builder: (_) => ProviderSetupPage(provider: provider)),
+        MaterialPageRoute(
+            builder: (_) => ProviderSetupPage(provider: provider)),
       );
       if (result == null) {
         // The user left the setup screen without a usable provider.
@@ -350,7 +412,8 @@ class CreateScreenState extends State<CreateScreen> {
   Future<void> _openIconEditor() async {
     _ensureIconConfig(_nameController.text.trim());
     final result = await Navigator.push<IconConfig>(
-      context, MaterialPageRoute(builder: (_) => IconEditorScreen(config: _iconConfig)),
+      context,
+      MaterialPageRoute(builder: (_) => IconEditorScreen(config: _iconConfig)),
     );
     if (result != null) setState(() => _iconConfig = result);
   }
@@ -359,12 +422,16 @@ class CreateScreenState extends State<CreateScreen> {
   /// word the model wrote around it ("Here is your app", fences, and the
   /// "Summary of changes made" lists it appends after </html> - the WebView
   /// would render them as body text).
-  String _stripMarkdownFences(String text) =>
-      AiResponse.extractAppHtml(text);
+  String _stripMarkdownFences(String text) => AiResponse.extractAppHtml(text);
 
   Future<DateTime?> _getExistingCreatedAt(String id) async {
-    try { return (await AppStorage.loadAll()).firstWhere((a) => a.id == id).createdAt; }
-    catch (_) { return null; }
+    try {
+      return (await AppStorage.loadAll())
+          .firstWhere((a) => a.id == id)
+          .createdAt;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _loadActiveProvider() async {
@@ -418,12 +485,16 @@ class CreateScreenState extends State<CreateScreen> {
   Future<void> _generateWithAI(AiProvider provider) async {
     final name = _nameController.text.trim();
     final desc = _descController.text.trim();
-    if (name.isEmpty || desc.isEmpty) { _snack('Fill in name and description.'); return; }
+    if (name.isEmpty || desc.isEmpty) {
+      _snack('Fill in name and description.');
+      return;
+    }
 
     final thisGenId = ++_genId;
     setState(() {
       _genMethod = 'api';
-      _aiGenerating = true; _genStartTime = DateTime.now();
+      _aiGenerating = true;
+      _genStartTime = DateTime.now();
       _genStage = 'Kreiranje strukture...';
       _conversation = [];
       _bridgeIssues = [];
@@ -434,11 +505,24 @@ class CreateScreenState extends State<CreateScreen> {
       _pendingImprovedHtml = null;
       _pendingImprovementNote = null;
     });
+    _clearGenLog();
+    _originalPrompt = desc;
+    _requirements = UserRequirements.extract(desc);
+    _addGenLog('project: "$name"');
+    if (_requirements.isNotEmpty) {
+      _addGenLog('requirements: ${_requirements.length} explicit');
+      for (final requirement in _requirements) {
+        _addGenLog('  \u2022 ${requirement.text}');
+      }
+    }
+    _addGenLog('request: ${desc.length} chars, ${_countLines(desc)} line(s)');
+    _addGenLog('provider: ${provider.id} / ${provider.selectedModel}');
 
     try {
       AppPlan? plan;
       try {
         final plannerPrompt = await PromptBuilder.getPlannerPrompt();
+        _addGenLog('planner: started');
         final planResponse = await AiService.generate(
           provider: provider,
           systemPrompt: plannerPrompt,
@@ -454,10 +538,17 @@ class CreateScreenState extends State<CreateScreen> {
         );
         plan = AppPlan.parse(planResponse);
         if (plan != null && plan.isEmpty) plan = null;
+        _addGenLog(
+          plan == null
+              ? 'planner: no usable plan, generating from the request alone'
+              : 'planner: ${plan.screenCount} screen(s), ${plan.entityCount} '
+                  'entit(ies), ${plan.acceptance.length} acceptance item(s)',
+        );
       } catch (e) {
         // The plan is a quality hint, not a hard dependency: continue with the
         // full request instead of failing, but leave a trace for debugging.
         debugPrint('Planner step skipped: $e');
+        _addGenLog('planner: skipped ($e)', level: GenerationLogLevel.warning);
         plan = null;
       }
       if (!mounted || thisGenId != _genId) return;
@@ -467,6 +558,8 @@ class CreateScreenState extends State<CreateScreen> {
         description: desc,
         plan: plan,
       );
+      _addGenLog('generation request: ${request.length} chars '
+          '(original description kept verbatim)');
       if (!mounted || thisGenId != _genId) return;
       setState(() {
         _conversation = [ChatMessage(role: 'user', content: request)];
@@ -519,12 +612,17 @@ class CreateScreenState extends State<CreateScreen> {
       // run in the background and are applied only when the user asks for the
       // improved version.
       _showProjectAndEnhance(project, project.entryHtml, thisGenId);
+    } on GenerationCancelled {
+      // The user cancelled: not an error, and the technical panel already has
+      // the diagnostic line. Nothing to report.
+      return;
     } catch (e) {
       if (!mounted || thisGenId != _genId) return;
       setState(() {
         _aiGenerating = false;
         _generationError = _describeGenerationError(e);
       });
+      _addGenLog(_generationError!, level: GenerationLogLevel.error);
       _snack(_generationError!);
     }
   }
@@ -533,45 +631,109 @@ class CreateScreenState extends State<CreateScreen> {
   /// answer off at its output-token ceiling.
   ///
   /// Every call site that produces the app (first pass, retry, follow-up,
-  /// bridge repair, UI polish) keeps its answer bounded by `max_tokens`. Without
-  /// this the app is silently shipped half-written and dies in the WebView with
-  /// `SyntaxError: Unexpected end of input`.
+  /// bridge repair, functionality repair, UI polish) goes through here, so no
+  /// path can ship a half-written document and none can bypass the diagnostics.
+  ///
+  /// The original user request is always present in [messages]; a continuation
+  /// appends the partial answer plus an instruction to the *same* list, so the
+  /// model keeps its task instead of receiving a shortened one.
   Future<String> _generateDocument({
     required AiProvider provider,
     required String systemPrompt,
     required List<ChatMessage> messages,
+    bool keepPartial = true,
   }) async {
+    final startGenId = _genId;
     final result = await GenerationEngine.generateDocument(
       provider: provider,
       systemPrompt: systemPrompt,
       messages: messages,
       call: AiService.generateReply,
+      onDiagnostic: (line) => _addGenLog(line),
       onStage: (stage) {
-        if (mounted) setState(() => _genStage = stage);
+        if (mounted && _genId == startGenId) setState(() => _genStage = stage);
       },
+      // A cancel bumps the generation id; stop before spending another request.
+      isCancelled: () => _genId != startGenId,
     );
     for (final note in result.notes) {
       debugPrint('[generate] $note');
     }
+    if (!mounted || _genId != startGenId) throw const GenerationCancelled();
+
+    _addGenLog(
+      'result: ${result.text.length} chars, calls=${result.calls}, '
+      'continuations=${result.continuations}, ${result.failureLabel}',
+      level: result.isUsable
+          ? GenerationLogLevel.success
+          : GenerationLogLevel.warning,
+    );
+
     // A cut-off answer used to be kept "because it is better than nothing".
-    // It is not: the part that gets cut is the JavaScript, so what survives is
-    // a finished-looking layout with no behaviour - a static mockup that every
-    // render check happily passes. Nothing is built from an unfinished answer.
-    if (!result.complete) {
-      _lastGenerationIncomplete = true;
-      throw Exception('The AI output was cut off before the app was finished'
-          '${result.continuations > 0 ? ' (after ${result.continuations} continuation attempt(s))' : ''}. '
-          'Nothing was built. Try again, ask for a smaller app, or pick a model '
-          'with a larger output limit.');
+    // It is not: the part that gets cut is the JavaScript, so what survives is a
+    // finished-looking layout with no behaviour - a static mockup that every
+    // render check happily passes. Nothing is built from an unfinished answer,
+    // but the partial text is kept so it can be recovered.
+    if (!result.isUsable) {
+      if (keepPartial) _lastGenerationIncomplete = true;
+      if (keepPartial && result.text.trim().isNotEmpty) {
+        _lastPartialHtml = result.text;
+        _addGenLog(
+            'partial output kept for recovery '
+            '(${result.text.length} chars)',
+            level: GenerationLogLevel.info);
+      }
+      throw Exception(_generationFailureMessage(result));
     }
     _lastGenerationIncomplete = false;
+    _lastPartialHtml = null;
     return result.text;
+  }
+
+  /// One user-facing sentence per failure kind. The detail stays in the panel.
+  String _generationFailureMessage(GenerationResult result) {
+    final hint = _failureHint(result);
+    switch (result.failure) {
+      case GenerationFailure.cancelled:
+        return 'Generation cancelled.';
+      case GenerationFailure.network:
+        return 'The connection to the AI provider failed. Nothing was built.';
+      case GenerationFailure.timeout:
+        return 'The AI provider did not answer in time. Nothing was built.';
+      case GenerationFailure.malformed:
+        return 'The AI returned an unusable answer. Nothing was built.';
+      case GenerationFailure.refusal:
+        return 'The model stopped before finishing the app. Nothing was built.';
+      case GenerationFailure.budgetExhausted:
+      case GenerationFailure.none:
+        return 'The AI stopped before the app was finished'
+            '${result.continuations > 0 ? ' (after ${result.continuations} continuation attempt(s))' : ''}. '
+            'Nothing was built. $hint';
+    }
+  }
+
+  /// A short, actionable hint shown with the generation error.
+  String _failureHint(GenerationResult result) {
+    if (result.failure == GenerationFailure.budgetExhausted) {
+      return 'Try again, ask for a smaller app, or pick a model with a larger '
+          'output limit. The partial output is in Technical details.';
+    }
+    return 'Open Technical details for the exact provider message.';
   }
 
   String _describeGenerationError(Object e) {
     final raw = e.toString().replaceFirst('Exception: ', '').trim();
-    if (raw.startsWith('The AI returned') || raw.startsWith('The update')) {
-      return raw;
+    // Generation errors are already written for a human; running them through
+    // [friendlyError] replaced them with "Something went wrong", which hid the
+    // one thing the user needed to know.
+    for (final prefix in const [
+      'The AI ',
+      'The model ',
+      'The connection ',
+      'The update',
+      'Generation cancelled',
+    ]) {
+      if (raw.startsWith(prefix)) return raw;
     }
     return friendlyError(raw).toString();
   }
@@ -594,7 +756,8 @@ class CreateScreenState extends State<CreateScreen> {
       _conversation.add(ChatMessage(role: 'user', content: msg));
       _trimConversation();
       _followUpController.clear();
-      _aiGenerating = true; _genStartTime = DateTime.now();
+      _aiGenerating = true;
+      _genStartTime = DateTime.now();
       _generationError = null;
       _backgroundBusy = false;
       _backgroundStage = '';
@@ -614,13 +777,13 @@ class CreateScreenState extends State<CreateScreen> {
       final context = hasCode
           ? ''
           : '\n\nCURRENT APP:\n${jsonEncode({
-              'applix': 2,
-              'entry': current.entry,
-              'files': {
-                for (final e in current.files.entries)
-                  if (e.key != 'app.json') e.key: e.value,
-              },
-            })}';
+                  'applix': 2,
+                  'entry': current.entry,
+                  'files': {
+                    for (final e in current.files.entries)
+                      if (e.key != 'app.json') e.key: e.value,
+                  },
+                })}';
       final outgoing = List<ChatMessage>.from(_conversation);
       outgoing[outgoing.length - 1] = ChatMessage(
         role: 'user',
@@ -663,8 +826,7 @@ class CreateScreenState extends State<CreateScreen> {
       }
       _conversation.add(ChatMessage(
           role: 'assistant',
-          content:
-              project.isMultiFile ? response.trim() : project.entryHtml));
+          content: project.isMultiFile ? response.trim() : project.entryHtml));
       _trimConversation();
       if (project.entryHtml.trim().startsWith('<')) {
         _showProjectAndEnhance(project, project.entryHtml, thisGenId);
@@ -676,12 +838,17 @@ class CreateScreenState extends State<CreateScreen> {
         });
         _useProject(project, project.entryHtml);
       }
+    } on GenerationCancelled {
+      // The user cancelled: not an error, and the technical panel already has
+      // the diagnostic line. Nothing to report.
+      return;
     } catch (e) {
       if (!mounted || thisGenId != _genId) return;
       setState(() {
         _aiGenerating = false;
         _generationError = _describeGenerationError(e);
       });
+      _addGenLog(_generationError!, level: GenerationLogLevel.error);
       _snack(_generationError!);
     }
   }
@@ -689,27 +856,36 @@ class CreateScreenState extends State<CreateScreen> {
   bool get _hasUnsavedChanges {
     if (_selectedHtml == null) return false;
     // If editing and the HTML matches what's saved, no unsaved changes
-    if (_editingId != null && _selectedHtml == _htmlController.text.trim()) return false;
+    if (_editingId != null && _selectedHtml == _htmlController.text.trim())
+      return false;
     // If conversation produced HTML that hasn't been built
-    return _conversation.any((m) => m.role == 'assistant' && m.content.trim().startsWith('<'));
+    return _conversation
+        .any((m) => m.role == 'assistant' && m.content.trim().startsWith('<'));
   }
 
   bool get _isEditing => _editingId != null;
 
   Future<void> _confirmExit(VoidCallback onConfirm) async {
-    if (!_hasUnsavedChanges && !_isEditing) { onConfirm(); return; }
+    if (!_hasUnsavedChanges && !_isEditing) {
+      onConfirm();
+      return;
+    }
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A2E),
         title: const Text('Discard changes?'),
         content: Text(_isEditing
-          ? 'You\'re currently editing ${_nameController.text.trim().isNotEmpty ? _nameController.text.trim() : 'this app'}. Discard and start fresh?'
-          : 'You have unsaved changes. Discard and start fresh?'),
+            ? 'You\'re currently editing ${_nameController.text.trim().isNotEmpty ? _nameController.text.trim() : 'this app'}. Discard and start fresh?'
+            : 'You have unsaved changes. Discard and start fresh?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Discard changes', style: TextStyle(color: Color(0xFFFF6B6B)))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Discard changes',
+                  style: TextStyle(color: Color(0xFFFF6B6B)))),
         ],
       ),
     );
@@ -787,8 +963,7 @@ class CreateScreenState extends State<CreateScreen> {
     if (mounted) setState(() => _bridgeIssues = issues);
   }
 
-  void _showProjectAndEnhance(
-      AppProject project, String html, int genId) {
+  void _showProjectAndEnhance(AppProject project, String html, int genId) {
     if (!mounted || genId != _genId) return;
     _useProject(project, html);
     if (!mounted || genId != _genId) return;
@@ -823,18 +998,41 @@ class CreateScreenState extends State<CreateScreen> {
       // Functionality first: a static mockup must become a real app before any
       // cosmetic polish, otherwise the polish pass rewrites the same pretty
       // picture and the app ships dead.
-      var current = await _repairFunctionality(
-          firstHtml, genId, background: true, files: project.files);
+      var current = await _repairFunctionality(firstHtml, genId,
+          background: true, files: project.files);
       if (!mounted || genId != _genId) return;
       if (!current.trim().startsWith('<')) current = firstHtml;
       setState(() => _backgroundStage = 'Checking bridge calls...');
+      _addGenLog('audit: native bridge calls');
       current = await _repairBridgeIssues(current, genId, background: true);
       if (!mounted || genId != _genId) return;
       if (!current.trim().startsWith('<')) current = firstHtml;
+      setState(() => _backgroundStage = 'Checking the request...');
+      current = await _repairMissingRequirements(current, genId,
+          background: true, files: project.files);
+      if (!mounted || genId != _genId) return;
+      if (!current.trim().startsWith('<')) current = firstHtml;
       setState(() => _backgroundStage = 'Polishing UI...');
+      _addGenLog('audit: UI polish');
       final polished = await _polishUi(current, genId, background: true);
       if (!mounted || genId != _genId) return;
       if (polished.trim().startsWith('<')) current = polished;
+      // The polish pass rewrites the document, so the request is checked again
+      // after it. A cosmetic pass that dropped a requested feature is exactly the
+      // silent regression this trace exists to make visible.
+      if (_requirements.isNotEmpty) {
+        final lost = UserRequirements.missing(
+            _documentForRequirements(current, project.files), _requirements);
+        _addGenLog(
+          lost.isEmpty
+              ? 'requirements: still satisfied after polish'
+              : 'requirements: ${lost.length} no longer satisfied after polish - '
+                  '${lost.map((r) => r.text).take(2).join(' | ')}',
+          level: lost.isEmpty
+              ? GenerationLogLevel.success
+              : GenerationLogLevel.warning,
+        );
+      }
       if (current.trim() == firstHtml.trim()) return;
 
       // The point of the background pass is that the app the user keeps is the
@@ -962,11 +1160,10 @@ class CreateScreenState extends State<CreateScreen> {
         messages: messages,
       );
       final repaired = _stripMarkdownFences(response);
-      final remaining = repaired.trim().startsWith('<')
-          ? linter.lint(repaired)
-          : issues;
-      final improved = repaired.trim().startsWith('<') &&
-          remaining.length < issues.length;
+      final remaining =
+          repaired.trim().startsWith('<') ? linter.lint(repaired) : issues;
+      final improved =
+          repaired.trim().startsWith('<') && remaining.length < issues.length;
       if (!mounted || genId != _genId) return html;
       if (background) return improved ? repaired : html;
       if (improved) {
@@ -985,6 +1182,108 @@ class CreateScreenState extends State<CreateScreen> {
     }
   }
 
+  /// The text a requirement check should look at: the entry document plus every
+  /// project file, so a multi-file app is never judged on `index.html` alone.
+  String _documentForRequirements(String html, Map<String, String>? files) {
+    if (files == null || files.isEmpty) return html;
+    final buffer = StringBuffer(html);
+    files.forEach((path, content) {
+      buffer
+        ..writeln()
+        ..writeln('/* $path */')
+        ..writeln(content);
+    });
+    return buffer.toString();
+  }
+
+  /// Implements the requirements the generated document is still missing.
+  ///
+  /// This is the fidelity net. The planner, the generator and every rewrite can
+  /// drop a feature the user stated explicitly; nothing used to notice, because
+  /// every gate asked only whether the app *worked*. Here the original prompt is
+  /// compared against the document, and a single targeted request asks for
+  /// exactly the absent features - never for a rewrite of the whole app.
+  ///
+  /// The result is adopted only when it removes at least one missing requirement
+  /// and does not turn a usable app into a mockup.
+  Future<String> _repairMissingRequirements(
+    String html,
+    int genId, {
+    bool background = false,
+    Map<String, String>? files,
+  }) async {
+    if (_originalPrompt.trim().isEmpty || _requirements.isEmpty) return html;
+    final document = _documentForRequirements(html, files);
+    final missing = UserRequirements.missing(document, _requirements);
+    if (missing.isEmpty) {
+      _addGenLog('requirements: all ${_requirements.length} present');
+      return html;
+    }
+    _addGenLog(
+        'requirements: ${missing.length} missing - '
+        '${missing.map((r) => r.text).take(3).join(' | ')}',
+        level: GenerationLogLevel.warning);
+
+    if (!mounted || genId != _genId) return html;
+    final provider = _activeProvider;
+    if (provider == null || !provider.isConfigured) return html;
+    if (!background) {
+      setState(() {
+        _aiGenerating = true;
+        _genStartTime = DateTime.now();
+      });
+    }
+    try {
+      final messages = <ChatMessage>[
+        ChatMessage(
+            role: 'user', content: 'Current app code:\n```html\n$html\n```'),
+        ChatMessage(
+            role: 'user', content: UserRequirements.repairMessage(missing)),
+      ];
+      final systemPrompt = await PromptBuilder.getSystemPrompt();
+      final response = await _generateDocument(
+        provider: provider,
+        systemPrompt: systemPrompt,
+        messages: messages,
+        keepPartial: false,
+      );
+      final repaired = _stripMarkdownFences(response);
+      if (repaired.trim().isEmpty) return html;
+      final candidate = AppProject.parseModelOutput(repaired).entryHtml;
+      if (candidate.trim().isEmpty) return html;
+      final after = UserRequirements.missing(
+          _documentForRequirements(candidate, files), _requirements);
+      if (after.length >= missing.length) {
+        _addGenLog(
+            'requirements: rewrite discarded (${missing.length} -> '
+            '${after.length} missing)',
+            level: GenerationLogLevel.warning);
+        return html;
+      }
+      // A requirement fix must not cost a working app.
+      if (FunctionalityAudit.canBuild(html) &&
+          !FunctionalityAudit.canBuild(candidate)) {
+        _addGenLog('requirements: rewrite discarded (would break the app)',
+            level: GenerationLogLevel.warning);
+        return html;
+      }
+      _addGenLog(
+          'requirements: rewrite adopted (${missing.length} -> ${after.length} '
+          'missing)',
+          level: GenerationLogLevel.success);
+      if (!background && mounted && genId == _genId) {
+        _conversation.add(ChatMessage(role: 'assistant', content: candidate));
+      }
+      return candidate;
+    } catch (_) {
+      return html;
+    } finally {
+      if (!background && mounted && genId == _genId) {
+        setState(() => _aiGenerating = false);
+      }
+    }
+  }
+
   /// Repairs an app that renders but cannot be used.
   ///
   /// This is the pass 0.9.19 was missing. Its gates only asked whether the app
@@ -1000,7 +1299,14 @@ class CreateScreenState extends State<CreateScreen> {
     // pointless repair.
     final project = files ?? _extraFiles;
     final issues = FunctionalityAudit.blockingIssues(html, files: project);
-    if (issues.isEmpty) return html;
+    if (issues.isEmpty) {
+      _addGenLog('functionality: usable app, no blocking finding');
+      return html;
+    }
+    _addGenLog(
+        'functionality: ${issues.length} blocking finding(s): '
+        '${issues.map((i) => i.rule).toSet().join(', ')}',
+        level: GenerationLogLevel.warning);
     if (!mounted || genId != _genId) return html;
     final provider = _activeProvider;
     if (provider == null || !provider.isConfigured) return html;
@@ -1012,15 +1318,22 @@ class CreateScreenState extends State<CreateScreen> {
     }
     try {
       final messages = <ChatMessage>[
-        ChatMessage(role: 'user', content: 'Current app code:\n```html\n$html\n```'),
         ChatMessage(
-            role: 'user', content: FunctionalityAudit.buildRepairMessage(issues)),
+            role: 'user', content: 'Current app code:\n```html\n$html\n```'),
+        ChatMessage(
+            role: 'user',
+            content: FunctionalityAudit.buildRepairMessage(
+              issues,
+              request: _originalPrompt,
+              requirements: _requirements.map((r) => r.text).toList(),
+            )),
       ];
       final systemPrompt = await PromptBuilder.getSystemPrompt();
       final response = await _generateDocument(
         provider: provider,
         systemPrompt: systemPrompt,
         messages: messages,
+        keepPartial: false,
       );
       final repaired = _stripMarkdownFences(response);
       if (repaired.trim().isEmpty) return html;
@@ -1031,7 +1344,13 @@ class CreateScreenState extends State<CreateScreen> {
       final before = issues.length;
       final after =
           FunctionalityAudit.blockingIssues(candidate, files: project).length;
-      if (after >= before) return html;
+      if (after >= before) {
+        _addGenLog('functionality: rewrite discarded ($before -> $after)',
+            level: GenerationLogLevel.warning);
+        return html;
+      }
+      _addGenLog('functionality: rewrite adopted ($before -> $after)',
+          level: GenerationLogLevel.success);
       if (!background && mounted && genId == _genId) {
         _conversation.add(ChatMessage(role: 'assistant', content: candidate));
       }
@@ -1051,7 +1370,12 @@ class CreateScreenState extends State<CreateScreen> {
   Future<String> _polishUi(String html, int genId,
       {bool background = false}) async {
     final issues = UiAuditor.audit(html);
-    if (issues.isEmpty) return html;
+    if (issues.isEmpty) {
+      _addGenLog('polish: nothing to fix');
+      return html;
+    }
+    _addGenLog('polish: ${issues.length} UI finding(s)',
+        level: GenerationLogLevel.info);
     if (!mounted || genId != _genId) return html;
     final provider = _activeProvider;
     if (provider == null || !provider.isConfigured) return html;
@@ -1063,14 +1387,22 @@ class CreateScreenState extends State<CreateScreen> {
     }
     try {
       final messages = <ChatMessage>[
-        ChatMessage(role: 'user', content: 'Current app code:\n```html\n$html\n```'),
-        ChatMessage(role: 'user', content: UiAuditor.buildPolishMessage(issues)),
+        ChatMessage(
+            role: 'user', content: 'Current app code:\n```html\n$html\n```'),
+        ChatMessage(
+            role: 'user',
+            content: UiAuditor.buildPolishMessage(
+              issues,
+              request: _originalPrompt,
+              requirements: _requirements.map((r) => r.text).toList(),
+            )),
       ];
       final systemPrompt = await PromptBuilder.getSystemPrompt();
       final response = await _generateDocument(
         provider: provider,
         systemPrompt: systemPrompt,
         messages: messages,
+        keepPartial: false,
       );
       final polished = _stripMarkdownFences(response);
       if (!polished.trim().startsWith('<')) return html;
@@ -1089,7 +1421,8 @@ class CreateScreenState extends State<CreateScreen> {
       final after = UiAuditor.audit(polished).length;
       final gainedStructure =
           UiAuditor.structureScore(polished) > UiAuditor.structureScore(html);
-      if (after >= issues.length && !(after <= issues.length && gainedStructure)) {
+      if (after >= issues.length &&
+          !(after <= issues.length && gainedStructure)) {
         return html;
       }
       if (!background && mounted && genId == _genId) {
@@ -1128,11 +1461,16 @@ class CreateScreenState extends State<CreateScreen> {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Icon(Icons.warning_amber_rounded, size: 16, color: Color(0xFFFF6B6B)),
+          const Icon(Icons.warning_amber_rounded,
+              size: 16, color: Color(0xFFFF6B6B)),
           const SizedBox(width: 6),
-          Expanded(child: Text(
+          Expanded(
+              child: Text(
             '${_bridgeIssues.length} unknown bridge call${_bridgeIssues.length == 1 ? '' : 's'}',
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFFF6B6B)),
+            style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFFFF6B6B)),
           )),
           GestureDetector(
             onTap: () => setState(() => _bridgeIssues = []),
@@ -1141,13 +1479,17 @@ class CreateScreenState extends State<CreateScreen> {
         ]),
         const SizedBox(height: 6),
         ...shown.map((issue) => Padding(
-          padding: const EdgeInsets.only(bottom: 2),
-          child: Text(
-            'Line ${issue.line}: ${issue.call}',
-            style: const TextStyle(fontSize: 10, fontFamily: 'monospace', color: Colors.white54),
-            maxLines: 1, overflow: TextOverflow.ellipsis,
-          ),
-        )),
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Text(
+                'Line ${issue.line}: ${issue.call}',
+                style: const TextStyle(
+                    fontSize: 10,
+                    fontFamily: 'monospace',
+                    color: Colors.white54),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            )),
         if (_bridgeIssues.length > shown.length)
           Text('+ ${_bridgeIssues.length - shown.length} more',
               style: const TextStyle(fontSize: 10, color: Colors.white30)),
@@ -1155,15 +1497,20 @@ class CreateScreenState extends State<CreateScreen> {
         Row(children: [
           TextButton.icon(
             onPressed: () {
-              Clipboard.setData(ClipboardData(text: BridgeLinter.formatIssues(_bridgeIssues)));
+              Clipboard.setData(ClipboardData(
+                  text: BridgeLinter.formatIssues(_bridgeIssues)));
               _snack('Bridge errors copied.');
             },
             icon: const Icon(Icons.copy, size: 14),
             label: const Text('Copy errors', style: TextStyle(fontSize: 11)),
           ),
-          if (_activeProvider != null && _activeProvider!.isConfigured && !_aiGenerating)
+          if (_activeProvider != null &&
+              _activeProvider!.isConfigured &&
+              !_aiGenerating)
             TextButton.icon(
-              onPressed: () { _fixBridgeIssues(); },
+              onPressed: () {
+                _fixBridgeIssues();
+              },
               icon: const Icon(Icons.auto_fix_high, size: 14),
               label: const Text('Fix with AI', style: TextStyle(fontSize: 11)),
             ),
@@ -1180,9 +1527,10 @@ class CreateScreenState extends State<CreateScreen> {
       if (result != null && result.isNotEmpty && mounted) {
         setState(() {
           _descController.text = _descController.text.isEmpty
-            ? result
-            : '${_descController.text} $result';
-          _descController.selection = TextSelection.collapsed(offset: _descController.text.length);
+              ? result
+              : '${_descController.text} $result';
+          _descController.selection =
+              TextSelection.collapsed(offset: _descController.text.length);
         });
       }
     } catch (e) {
@@ -1192,9 +1540,10 @@ class CreateScreenState extends State<CreateScreen> {
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg, style: const TextStyle(color: Colors.white)),
-        backgroundColor: const Color(0xFF1A1A2E), duration: const Duration(seconds: 4)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(msg, style: const TextStyle(color: Colors.white)),
+        backgroundColor: const Color(0xFF1A1A2E),
+        duration: const Duration(seconds: 4)));
   }
 
   // ── Builds ──
@@ -1202,12 +1551,28 @@ class CreateScreenState extends State<CreateScreen> {
   Future<void> _buildWebApp() async {
     final label = _nameController.text.trim();
     final url = _urlController.text.trim();
-    if (label.isEmpty || url.isEmpty) { _snack('Please fill in name and URL.'); return; }
-    if (label.length > 37 || label.codeUnits.length > 37) { _snack('Name too long (max 37 characters).'); return; }
-    if (!url.startsWith('http://') && !url.startsWith('https://')) { _snack('URL must start with http:// or https://'); return; }
-    final safeLabel = label.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-    final safeUrl = url.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('<', '\\x3c');
-    final html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>$safeLabel</title><style>*{margin:0;padding:0}body{background:#0d0d1a;display:flex;align-items:center;justify-content:center;height:100vh;font-family:-apple-system,sans-serif}.loader{color:#4FC3F7;font-size:14px}.spinner{width:24px;height:24px;border:3px solid #1a1a2e;border-top-color:#4FC3F7;border-radius:50%;animation:spin .8s linear infinite;margin:0 auto 12px}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><div class="loader"><div class="spinner"></div>Loading...</div><script>window.location.href="$safeUrl";</script></body></html>';
+    if (label.isEmpty || url.isEmpty) {
+      _snack('Please fill in name and URL.');
+      return;
+    }
+    if (label.length > 37 || label.codeUnits.length > 37) {
+      _snack('Name too long (max 37 characters).');
+      return;
+    }
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      _snack('URL must start with http:// or https://');
+      return;
+    }
+    final safeLabel = label
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
+    final safeUrl = url
+        .replaceAll('\\', '\\\\')
+        .replaceAll('"', '\\"')
+        .replaceAll('<', '\\x3c');
+    final html =
+        '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>$safeLabel</title><style>*{margin:0;padding:0}body{background:#0d0d1a;display:flex;align-items:center;justify-content:center;height:100vh;font-family:-apple-system,sans-serif}.loader{color:#4FC3F7;font-size:14px}.spinner{width:24px;height:24px;border:3px solid #1a1a2e;border-top-color:#4FC3F7;border-radius:50%;animation:spin .8s linear infinite;margin:0 auto 12px}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><div class="loader"><div class="spinner"></div>Loading...</div><script>window.location.href="$safeUrl";</script></body></html>';
     await _doBuild(label, html, 'web', description: 'Web app: $url');
   }
 
@@ -1253,7 +1618,8 @@ class CreateScreenState extends State<CreateScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text('• ${issue.message}',
-                      style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white70)),
                 ),
             ],
           ),
@@ -1306,7 +1672,8 @@ class CreateScreenState extends State<CreateScreen> {
           style: const TextStyle(fontSize: 13),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
       ),
     );
@@ -1358,9 +1725,18 @@ class CreateScreenState extends State<CreateScreen> {
   Future<void> _buildAiApp() async {
     final label = _nameController.text.trim();
     final html = _htmlController.text.trim();
-    if (label.isEmpty || html.isEmpty) { _snack('Fill in name and paste HTML.'); return; }
-    if (label.length > 37 || label.codeUnits.length > 37) { _snack('Name too long (max 37 characters).'); return; }
-    if (!html.startsWith('<')) { _snack('HTML must start with < (e.g., <!DOCTYPE html>).'); return; }
+    if (label.isEmpty || html.isEmpty) {
+      _snack('Fill in name and paste HTML.');
+      return;
+    }
+    if (label.length > 37 || label.codeUnits.length > 37) {
+      _snack('Name too long (max 37 characters).');
+      return;
+    }
+    if (!html.startsWith('<')) {
+      _snack('HTML must start with < (e.g., <!DOCTYPE html>).');
+      return;
+    }
     if (_runtimeCheckedHtml != html) {
       final outcome = await RuntimeQa.verify(
         () => _runRuntimeCheck(html),
@@ -1401,32 +1777,50 @@ class CreateScreenState extends State<CreateScreen> {
         builder: (ctx) => AlertDialog(
           backgroundColor: const Color(0xFF1A1A2E),
           title: const Text('Unknown bridge calls'),
-          content: Text('${issues.length} bridge call${issues.length == 1 ? ' is' : 's are'} not documented and may fail at runtime.\n\nBuild anyway?'),
+          content: Text(
+              '${issues.length} bridge call${issues.length == 1 ? ' is' : 's are'} not documented and may fail at runtime.\n\nBuild anyway?'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
             TextButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Build anyway', style: TextStyle(color: Color(0xFFFF8A65))),
+              child: const Text('Build anyway',
+                  style: TextStyle(color: Color(0xFFFF8A65))),
             ),
           ],
         ),
       );
       if (proceed != true || !mounted) return;
     }
-    await _doBuild(label, html, 'ai', description: _descController.text.trim(), prompt: _generatedPrompt);
+    await _doBuild(label, html, 'ai',
+        description: _descController.text.trim(), prompt: _generatedPrompt);
   }
 
   Future<void> _buildDemo() async {
     if (_selectedDemoId == null) return;
-    final t = [...h.starterTemplates, ...h.demoTemplates].where((t) => t.$1 == _selectedDemoId).firstOrNull;
-    if (t == null) { _snack('Demo template not found.'); return; }
-    final label = _nameController.text.trim().isNotEmpty ? _nameController.text.trim() : t.$3;
-    if (label.length > 37 || label.codeUnits.length > 37) { _snack('Name too long (max 37 characters).'); return; }
+    final t = [...h.starterTemplates, ...h.demoTemplates]
+        .where((t) => t.$1 == _selectedDemoId)
+        .firstOrNull;
+    if (t == null) {
+      _snack('Demo template not found.');
+      return;
+    }
+    final label = _nameController.text.trim().isNotEmpty
+        ? _nameController.text.trim()
+        : t.$3;
+    if (label.length > 37 || label.codeUnits.length > 37) {
+      _snack('Name too long (max 37 characters).');
+      return;
+    }
     if (_iconConfig.elements.isEmpty) {
-      _iconConfig = IconConfig(bgColor: IconConfig.colorForString(t.$2), elements: [IconElement(content: t.$2)]);
+      _iconConfig = IconConfig(
+          bgColor: IconConfig.colorForString(t.$2),
+          elements: [IconElement(content: t.$2)]);
     }
     if (_existingPackageName != null && _existingPackageName!.isNotEmpty) {
-      final ok = await Generator.handleSignatureConflict(packageName: _existingPackageName!, context: context);
+      final ok = await Generator.handleSignatureConflict(
+          packageName: _existingPackageName!, context: context);
       if (!ok) return;
     }
     if (t.$1.startsWith('starter:')) {
@@ -1443,16 +1837,37 @@ class CreateScreenState extends State<CreateScreen> {
       await _doBuild(label, html, 'ai', description: t.$4);
       return;
     }
-    setState(() { _isBuilding = true; _showBuildLog = true; _log.clear(); });
+    setState(() {
+      _isBuilding = true;
+      _showBuildLog = true;
+      _log.clear();
+    });
     try {
-      final result = await Generator.generateFromTemplate(label: label, templateId: t.$1, packageName: _existingPackageName, iconConfig: _iconConfig.toJsonString(), appTheme: _appTheme.toJsonString(), onProgress: _addLog);
+      final result = await Generator.generateFromTemplate(
+          label: label,
+          templateId: t.$1,
+          packageName: _existingPackageName,
+          iconConfig: _iconConfig.toJsonString(),
+          appTheme: _appTheme.toJsonString(),
+          onProgress: _addLog);
       final now = DateTime.now();
-      final appId = _editingId ?? '${now.millisecondsSinceEpoch}_${Random().nextInt(9999)}';
+      final appId = _editingId ??
+          '${now.millisecondsSinceEpoch}_${Random().nextInt(9999)}';
       await AppStorage.save(AppData(
-        id: appId, name: label,
-        description: 'Demo: ${t.$4}', prompt: '', html: '', appType: 'demo', templateId: t.$1,
-        packageName: result.packageName, apkPath: result.apkPath, iconConfig: _iconConfig.toJsonString(),
-        createdAt: _editingId != null ? (await _getExistingCreatedAt(_editingId!) ?? now) : now, updatedAt: now,
+        id: appId,
+        name: label,
+        description: 'Demo: ${t.$4}',
+        prompt: '',
+        html: '',
+        appType: 'demo',
+        templateId: t.$1,
+        packageName: result.packageName,
+        apkPath: result.apkPath,
+        iconConfig: _iconConfig.toJsonString(),
+        createdAt: _editingId != null
+            ? (await _getExistingCreatedAt(_editingId!) ?? now)
+            : now,
+        updatedAt: now,
       ));
       _editingId = appId;
       _existingPackageName = result.packageName;
@@ -1461,38 +1876,55 @@ class CreateScreenState extends State<CreateScreen> {
     } on PlatformException catch (e) {
       if (e.message != null && e.message!.contains('SIGNATURE_CONFLICT:')) {
         final pkg = e.message!.split('SIGNATURE_CONFLICT:').last;
-        _addLog('\u26A0 App signed by another device. Uninstall the old version first.');
-        final ok = await Generator.handleSignatureConflict(packageName: pkg, context: context);
+        _addLog(
+            '\u26A0 App signed by another device. Uninstall the old version first.');
+        final ok = await Generator.handleSignatureConflict(
+            packageName: pkg, context: context);
         if (ok) _addLog('Old version removed. Tap Build again to install.');
       } else {
-        final err = friendlyError(e.message); _addLog('\u274C ${err.message}'); if (err.hint != null) _addLog('   ${err.hint}');
+        final err = friendlyError(e.message);
+        _addLog('\u274C ${err.message}');
+        if (err.hint != null) _addLog('   ${err.hint}');
       }
     } catch (e) {
       _addLog('\u274C Unexpected error: $e');
+    } finally {
+      if (mounted) setState(() => _isBuilding = false);
     }
-    finally { if (mounted) setState(() => _isBuilding = false); }
   }
 
-  Future<void> _doBuild(String label, String html, String appType, {String description = '', String prompt = ''}) async {
+  Future<void> _doBuild(String label, String html, String appType,
+      {String description = '', String prompt = ''}) async {
     if (_existingPackageName != null && _existingPackageName!.isNotEmpty) {
-      final ok = await Generator.handleSignatureConflict(packageName: _existingPackageName!, context: context);
+      final ok = await Generator.handleSignatureConflict(
+          packageName: _existingPackageName!, context: context);
       if (!ok) return;
     }
-    setState(() { _isBuilding = true; _showBuildLog = true; _log.clear(); });
+    setState(() {
+      _isBuilding = true;
+      _showBuildLog = true;
+      _log.clear();
+    });
     try {
       // Save old version before rebuilding
       if (_editingId != null) {
-        final existing = (await AppStorage.loadAll()).where((a) => a.id == _editingId).toList();
-        if (existing.isNotEmpty && existing.first.html.isNotEmpty && existing.first.html != html) {
+        final existing = (await AppStorage.loadAll())
+            .where((a) => a.id == _editingId)
+            .toList();
+        if (existing.isNotEmpty &&
+            existing.first.html.isNotEmpty &&
+            existing.first.html != html) {
           await AppStorage.saveVersion(_editingId!, existing.first.html);
         }
       }
       final ic = _ensureIconConfig(label);
       // If a showcase app was loaded with resources, move the temp bundle to the real appId
-      final appId = _editingId ?? '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
+      final appId = _editingId ??
+          '${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
       if (_pendingShowcaseBundleId != null && _editingId == null) {
         // First build of a showcase app — move temp bundle to the new appId
-        final tempFiles = await BundleStorage.readAll(_pendingShowcaseBundleId!);
+        final tempFiles =
+            await BundleStorage.readAll(_pendingShowcaseBundleId!);
         for (final entry in tempFiles.entries) {
           await BundleStorage.addFile(appId, entry.key, entry.value);
         }
@@ -1517,7 +1949,8 @@ class CreateScreenState extends State<CreateScreen> {
         if (!_extraFiles.containsKey(UiKit.cssFileName))
           UiKit.cssFileName: await UiKit.loadCss(),
       };
-      final normalized = ScriptSanitizer.normalize(html, {...kitForCheck, ..._extraFiles});
+      final normalized =
+          ScriptSanitizer.normalize(html, {...kitForCheck, ..._extraFiles});
       final buildHtml = normalized.html;
       final buildFiles = Map<String, String>.from(normalized.files)
         ..removeWhere((k, _) => kitForCheck.containsKey(k));
@@ -1559,10 +1992,22 @@ class CreateScreenState extends State<CreateScreen> {
         indexHtml: buildHtml,
         files: {...buildFiles, 'app.json': project.manifestJson()},
       );
-      final projectPaths = await ProjectStore.paths(appId: appId, packageName: _existingPackageName);
-      final result = await Generator.injectHtml(label: label, htmlContent: buildHtml, packageName: _existingPackageName, iconConfig: ic.toJsonString(), appTheme: _appTheme.toJsonString(), firebaseConfig: _firebaseConfig.isNotEmpty ? _firebaseConfig : null, onProgress: _addLog, webOnly: appType == 'web', bundleFiles: bundlePaths, projectFiles: projectPaths);
+      final projectPaths = await ProjectStore.paths(
+          appId: appId, packageName: _existingPackageName);
+      final result = await Generator.injectHtml(
+          label: label,
+          htmlContent: buildHtml,
+          packageName: _existingPackageName,
+          iconConfig: ic.toJsonString(),
+          appTheme: _appTheme.toJsonString(),
+          firebaseConfig: _firebaseConfig.isNotEmpty ? _firebaseConfig : null,
+          onProgress: _addLog,
+          webOnly: appType == 'web',
+          bundleFiles: bundlePaths,
+          projectFiles: projectPaths);
       // Now that the package name is known, move the project to its final place.
-      await ProjectStore.migrateToPackage(appId: appId, packageName: result.packageName);
+      await ProjectStore.migrateToPackage(
+          appId: appId, packageName: result.packageName);
       await ProjectStore.writeConfig(
         appId: appId,
         packageName: result.packageName,
@@ -1580,11 +2025,21 @@ class CreateScreenState extends State<CreateScreen> {
       await _loadProjectFiles();
       final now = DateTime.now();
       await AppStorage.save(AppData(
-        id: appId, name: label,
-        description: description, prompt: prompt, html: AppStorage.tagHtml(html), appType: appType,
-        packageName: result.packageName, apkPath: result.apkPath, iconConfig: ic.toJsonString(),
-        appTheme: _appTheme.toJsonString(), firebaseConfig: _firebaseConfig,
-        createdAt: _editingId != null ? (await _getExistingCreatedAt(_editingId!) ?? now) : now, updatedAt: now,
+        id: appId,
+        name: label,
+        description: description,
+        prompt: prompt,
+        html: AppStorage.tagHtml(html),
+        appType: appType,
+        packageName: result.packageName,
+        apkPath: result.apkPath,
+        iconConfig: ic.toJsonString(),
+        appTheme: _appTheme.toJsonString(),
+        firebaseConfig: _firebaseConfig,
+        createdAt: _editingId != null
+            ? (await _getExistingCreatedAt(_editingId!) ?? now)
+            : now,
+        updatedAt: now,
       ));
       _editingId = appId;
       _existingPackageName = result.packageName;
@@ -1593,16 +2048,21 @@ class CreateScreenState extends State<CreateScreen> {
     } on PlatformException catch (e) {
       if (e.message != null && e.message!.contains('SIGNATURE_CONFLICT:')) {
         final pkg = e.message!.split('SIGNATURE_CONFLICT:').last;
-        _addLog('\u26A0 App signed by another device. Uninstall the old version first.');
-        final ok = await Generator.handleSignatureConflict(packageName: pkg, context: context);
+        _addLog(
+            '\u26A0 App signed by another device. Uninstall the old version first.');
+        final ok = await Generator.handleSignatureConflict(
+            packageName: pkg, context: context);
         if (ok) _addLog('Old version removed. Tap Build again to install.');
       } else {
-        final err = friendlyError(e.message); _addLog('\u274C ${err.message}'); if (err.hint != null) _addLog('   ${err.hint}');
+        final err = friendlyError(e.message);
+        _addLog('\u274C ${err.message}');
+        if (err.hint != null) _addLog('   ${err.hint}');
       }
     } catch (e) {
       _addLog('\u274C Unexpected error: $e');
+    } finally {
+      if (mounted) setState(() => _isBuilding = false);
     }
-    finally { if (mounted) setState(() => _isBuilding = false); }
   }
 
   Future<void> _loadBundleFiles() async {
@@ -1643,16 +2103,31 @@ class CreateScreenState extends State<CreateScreen> {
   /// app can load it with a relative path.
   Future<void> _addProjectFile() async {
     final appId = _editingId;
-    if (appId == null) { _snack('Save the app first, then add project files.'); return; }
+    if (appId == null) {
+      _snack('Save the app first, then add project files.');
+      return;
+    }
     final r = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['css', 'js', 'json', 'html', 'txt', 'svg', 'csv', 'md'],
+      allowedExtensions: [
+        'css',
+        'js',
+        'json',
+        'html',
+        'txt',
+        'svg',
+        'csv',
+        'md'
+      ],
     );
     if (r == null || r.files.single.path == null) return;
     final picked = File(r.files.single.path!);
     final name = r.files.single.name.replaceAll(RegExp(r'[^\w.\-]'), '_');
     final bytes = await picked.readAsBytes();
-    if (bytes.length > 2 * 1024 * 1024) { _snack('Project files are limited to 2 MB.'); return; }
+    if (bytes.length > 2 * 1024 * 1024) {
+      _snack('Project files are limited to 2 MB.');
+      return;
+    }
     try {
       final content = utf8.decode(bytes);
       await ProjectStore.addFile(
@@ -1681,7 +2156,10 @@ class CreateScreenState extends State<CreateScreen> {
 
   Future<void> _addBundleFile() async {
     final appId = _editingId;
-    if (appId == null) { _snack('Save the app first, then add files.'); return; }
+    if (appId == null) {
+      _snack('Save the app first, then add files.');
+      return;
+    }
     final r = await FilePicker.platform.pickFiles(type: FileType.any);
     if (r == null || r.files.single.path == null) return;
     final picked = File(r.files.single.path!);
@@ -1690,7 +2168,10 @@ class CreateScreenState extends State<CreateScreen> {
     name = name.replaceAll(RegExp(r'[^\w.\-]'), '_');
     if (name.length > 100) name = name.substring(0, 100);
     final bytes = await picked.readAsBytes();
-    if (bytes.length > 100 * 1024 * 1024) { _snack('File too large (max 100 MB).'); return; }
+    if (bytes.length > 100 * 1024 * 1024) {
+      _snack('File too large (max 100 MB).');
+      return;
+    }
     await BundleStorage.addFile(appId, name, bytes);
     await _loadBundleFiles();
     _snack('Added $name (${(bytes.length / 1024).toStringAsFixed(0)} KB)');
@@ -1720,12 +2201,16 @@ class CreateScreenState extends State<CreateScreen> {
     if (_promptGenerating) return;
     setState(() => _promptGenerating = true);
     try {
-      final existingHtml = _editingId != null ? _htmlController.text.trim() : null;
-      final full = await PromptBuilder.buildPrompt(appName: name, description: desc, existingHtml: existingHtml);
-      final linked = await PromptBuilder.buildLinkedPrompt(appName: name, description: desc, existingHtml: existingHtml);
+      final existingHtml =
+          _editingId != null ? _htmlController.text.trim() : null;
+      final full = await PromptBuilder.buildPrompt(
+          appName: name, description: desc, existingHtml: existingHtml);
+      final linked = await PromptBuilder.buildLinkedPrompt(
+          appName: name, description: desc, existingHtml: existingHtml);
       // Keep the prompt on the device - it is the only copy of the work the
       // user did, and the Manual flow spans several app launches.
-      await Settings.savePromptDraft(full: full, linked: linked, description: desc);
+      await Settings.savePromptDraft(
+          full: full, linked: linked, description: desc);
       if (!mounted) return;
       setState(() {
         _generatedPrompt = full;
@@ -1736,7 +2221,8 @@ class CreateScreenState extends State<CreateScreen> {
         _descExpanded = false;
         _htmlExpanded = true;
       });
-      _snack('Prompt ready - copy it to your AI, then paste the HTML back here.');
+      _snack(
+          'Prompt ready - copy it to your AI, then paste the HTML back here.');
     } catch (e) {
       _snack('Could not create the prompt: $e');
     } finally {
@@ -1766,7 +2252,10 @@ class CreateScreenState extends State<CreateScreen> {
   /// Opens the built-in code editor for the project files.
   Future<void> _openCodeEditor() async {
     final appId = _editingId;
-    if (appId == null) { _snack('Save the app first, then edit its code.'); return; }
+    if (appId == null) {
+      _snack('Save the app first, then edit its code.');
+      return;
+    }
     await Navigator.push<String>(
       context,
       MaterialPageRoute(
@@ -1788,9 +2277,11 @@ class CreateScreenState extends State<CreateScreen> {
   }
 
   Widget _advancedSettings() {
-    if (_existingPackageName == null || _existingPackageName!.isEmpty) return const SizedBox.shrink();
+    if (_existingPackageName == null || _existingPackageName!.isEmpty)
+      return const SizedBox.shrink();
     return ExpansionTile(
-      title: const Text('Advanced Settings', style: TextStyle(fontSize: 13, color: Colors.white54)),
+      title: const Text('Advanced Settings',
+          style: TextStyle(fontSize: 13, color: Colors.white54)),
       tilePadding: EdgeInsets.zero,
       childrenPadding: const EdgeInsets.only(bottom: 12),
       iconColor: Colors.white38,
@@ -1803,80 +2294,102 @@ class CreateScreenState extends State<CreateScreen> {
             color: const Color(0xFF0D0D1A),
             borderRadius: BorderRadius.circular(10),
           ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Package Name', style: TextStyle(fontSize: 11, color: Colors.white38)),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Package Name',
+                style: TextStyle(fontSize: 11, color: Colors.white38)),
             const SizedBox(height: 4),
-            SelectableText(_existingPackageName!, style: const TextStyle(fontSize: 13, fontFamily: 'monospace', color: Color(0xFF4FC3F7))),
+            SelectableText(_existingPackageName!,
+                style: const TextStyle(
+                    fontSize: 13,
+                    fontFamily: 'monospace',
+                    color: Color(0xFF4FC3F7))),
             const SizedBox(height: 4),
-            const Text('Use this when adding an Android app in Firebase Console.', style: TextStyle(fontSize: 10, color: Colors.white24)),
+            const Text(
+                'Use this when adding an Android app in Firebase Console.',
+                style: TextStyle(fontSize: 10, color: Colors.white24)),
             const SizedBox(height: 16),
             // Advanced: open the code editor, hidden outside developer mode.
             if (_developerMode)
-            GestureDetector(
-              onTap: _openCodeEditor,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF0F3460),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(children: [
-                  const Icon(Icons.code, size: 16, color: Color(0xFF4FC3F7)),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text('Edit Code',
-                        style: TextStyle(fontSize: 13, color: Colors.white)),
+              GestureDetector(
+                onTap: _openCodeEditor,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F3460),
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  const Text('index.html, style.css, script.js',
-                      style: TextStyle(fontSize: 10, color: Colors.white54)),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.chevron_right, size: 18, color: Colors.white24),
-                ]),
+                  child: Row(children: [
+                    const Icon(Icons.code, size: 16, color: Color(0xFF4FC3F7)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text('Edit Code',
+                          style: TextStyle(fontSize: 13, color: Colors.white)),
+                    ),
+                    const Text('index.html, style.css, script.js',
+                        style: TextStyle(fontSize: 10, color: Colors.white54)),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.chevron_right,
+                        size: 18, color: Colors.white24),
+                  ]),
+                ),
               ),
-            ),
             const SizedBox(height: 16),
-            const Text('Firebase Config (optional)', style: TextStyle(fontSize: 11, color: Colors.white38)),
+            const Text('Firebase Config (optional)',
+                style: TextStyle(fontSize: 11, color: Colors.white38)),
             const SizedBox(height: 4),
-            const Text('Enables push notifications. Create a Firebase project, add an Android app with the package name above, download google-services.json.',
-              style: TextStyle(fontSize: 10, color: Colors.white24)),
+            const Text(
+                'Enables push notifications. Create a Firebase project, add an Android app with the package name above, download google-services.json.',
+                style: TextStyle(fontSize: 10, color: Colors.white24)),
             const SizedBox(height: 8),
             Row(children: [
               GestureDetector(
                 onTap: () async {
-                  final result = await FilePicker.platform.pickFiles(type: FileType.any);
+                  final result =
+                      await FilePicker.platform.pickFiles(type: FileType.any);
                   if (result != null && result.files.single.path != null) {
                     final file = File(result.files.single.path!);
                     final content = await file.readAsString();
-                    if (content.contains('project_id') && content.contains('client')) {
+                    if (content.contains('project_id') &&
+                        content.contains('client')) {
                       setState(() => _firebaseConfig = content);
                     } else if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Invalid google-services.json')),
+                        const SnackBar(
+                            content: Text('Invalid google-services.json')),
                       );
                     }
                   }
                 },
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
                     color: const Color(0xFF0F3460),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    _firebaseConfig.isEmpty ? 'Pick google-services.json' : 'Replace config',
-                    style: const TextStyle(fontSize: 12, color: Color(0xFF4FC3F7)),
+                    _firebaseConfig.isEmpty
+                        ? 'Pick google-services.json'
+                        : 'Replace config',
+                    style:
+                        const TextStyle(fontSize: 12, color: Color(0xFF4FC3F7)),
                   ),
                 ),
               ),
               if (_firebaseConfig.isNotEmpty) ...[
                 const SizedBox(width: 8),
-                const Icon(Icons.check_circle, color: Color(0xFF69F0AE), size: 16),
+                const Icon(Icons.check_circle,
+                    color: Color(0xFF69F0AE), size: 16),
                 const SizedBox(width: 4),
-                const Text('Configured', style: TextStyle(fontSize: 11, color: Color(0xFF69F0AE))),
+                const Text('Configured',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF69F0AE))),
                 const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () => setState(() => _firebaseConfig = ''),
-                  child: const Icon(Icons.close, color: Colors.white38, size: 16),
+                  child:
+                      const Icon(Icons.close, color: Colors.white38, size: 16),
                 ),
               ],
             ]),
@@ -1887,40 +2400,62 @@ class CreateScreenState extends State<CreateScreen> {
   }
 
   Widget _modeSelection() => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(24, 32, 24, 40),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      _appHeader('Create App'),
-      const SizedBox(height: 32),
-      const Text('What do you want to create?', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-      const SizedBox(height: 20),
-      h.buildModeCard(icon: Icons.auto_awesome, title: 'AI-generated App', subtitle: 'Describe what you want, generate with AI', onTap: () => setState(() => _mode = 'ai')),
-      const SizedBox(height: 12),
-      h.buildModeCard(icon: Icons.language, title: 'Website as App', subtitle: 'Turn any website into a standalone app', onTap: () => setState(() => _mode = 'web')),
-      const SizedBox(height: 12),
-      h.buildModeCard(icon: Icons.storefront_outlined, title: 'Showcase', subtitle: 'Community apps — ready to build', onTap: () => setState(() => _mode = 'showcase')),
-      const SizedBox(height: 12),
-      h.buildModeCard(icon: Icons.science_outlined, title: 'Demo App', subtitle: 'Pre-built apps to test bridge features', onTap: () => setState(() => _mode = 'demo')),
-    ]),
-  );
+        padding: const EdgeInsets.fromLTRB(24, 32, 24, 40),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _appHeader('Create App'),
+          const SizedBox(height: 32),
+          const Text('What do you want to create?',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 20),
+          h.buildModeCard(
+              icon: Icons.auto_awesome,
+              title: 'AI-generated App',
+              subtitle: 'Describe what you want, generate with AI',
+              onTap: () => setState(() => _mode = 'ai')),
+          const SizedBox(height: 12),
+          h.buildModeCard(
+              icon: Icons.language,
+              title: 'Website as App',
+              subtitle: 'Turn any website into a standalone app',
+              onTap: () => setState(() => _mode = 'web')),
+          const SizedBox(height: 12),
+          h.buildModeCard(
+              icon: Icons.storefront_outlined,
+              title: 'Showcase',
+              subtitle: 'Community apps — ready to build',
+              onTap: () => setState(() => _mode = 'showcase')),
+          const SizedBox(height: 12),
+          h.buildModeCard(
+              icon: Icons.science_outlined,
+              title: 'Demo App',
+              subtitle: 'Pre-built apps to test bridge features',
+              onTap: () => setState(() => _mode = 'demo')),
+        ]),
+      );
 
   Widget _showcaseView() => Padding(
-    padding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
-    child: ShowcaseScreen(onBack: () => setState(() => _mode = null), onLoadApp: (name, html, {String? bundleAppId}) {
-      _pendingShowcaseBundleId = bundleAppId;
-      _nameController.text = name;
-      _htmlController.text = html;
-      _descController.text = 'Showcase app: $name';
-      _selectedHtml = html;
-      _genMethod = 'manual';
-      _htmlExpanded = false;
-      _descExpanded = false;
-      setState(() => _mode = 'ai');
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$name loaded — preview or build it'), backgroundColor: const Color(0xFF1A1A2E), duration: const Duration(seconds: 3)));
-      });
-    }),
-  );
+        padding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
+        child: ShowcaseScreen(
+            onBack: () => setState(() => _mode = null),
+            onLoadApp: (name, html, {String? bundleAppId}) {
+              _pendingShowcaseBundleId = bundleAppId;
+              _nameController.text = name;
+              _htmlController.text = html;
+              _descController.text = 'Showcase app: $name';
+              _selectedHtml = html;
+              _genMethod = 'manual';
+              _htmlExpanded = false;
+              _descExpanded = false;
+              setState(() => _mode = 'ai');
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted)
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text('$name loaded — preview or build it'),
+                      backgroundColor: const Color(0xFF1A1A2E),
+                      duration: const Duration(seconds: 3)));
+              });
+            }),
+      );
 
   bool get _hasResult =>
       _mode == 'ai' && _htmlController.text.trim().startsWith('<');
@@ -1946,7 +2481,9 @@ class CreateScreenState extends State<CreateScreen> {
       onCancel: _cancelGeneration,
       onBack: () => _confirmExit(
           _editingId != null ? () => widget.onViewMyApps?.call() : _reset),
-      onOpenPreview: () { _openPreview(); },
+      onOpenPreview: () {
+        _openPreview();
+      },
       onBuild: _buildAiApp,
       onRegenerate: () {
         _generationError = null;
@@ -1996,7 +2533,8 @@ class CreateScreenState extends State<CreateScreen> {
               const SizedBox(width: 8),
               IconButton(
                 onPressed: _sendFollowUp,
-                icon: const Icon(Icons.send, size: 18, color: Color(0xFF6C8CFF)),
+                icon:
+                    const Icon(Icons.send, size: 18, color: Color(0xFF6C8CFF)),
                 style: IconButton.styleFrom(
                   backgroundColor: const Color(0xFF1A1A2E),
                   shape: RoundedRectangleBorder(
@@ -2022,8 +2560,8 @@ class CreateScreenState extends State<CreateScreen> {
         const SizedBox(
           width: 14,
           height: 14,
-          child:
-              CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF6C8CFF)),
+          child: CircularProgressIndicator(
+              strokeWidth: 2, color: Color(0xFF6C8CFF)),
         ),
         const SizedBox(width: 10),
         Expanded(
@@ -2064,8 +2602,8 @@ class CreateScreenState extends State<CreateScreen> {
         ),
         TextButton(
           onPressed: _applyPendingImprovement,
-          child:
-              const Text('Apply', style: TextStyle(fontSize: 12, color: Color(0xFF3BA55D))),
+          child: const Text('Apply',
+              style: TextStyle(fontSize: 12, color: Color(0xFF3BA55D))),
         ),
       ]),
     );
@@ -2106,10 +2644,18 @@ class CreateScreenState extends State<CreateScreen> {
     );
   }
 
+  /// The user-facing generation error.
+  ///
+  /// The message is a short, complete sentence that is never clipped: hiding the
+  /// reason behind an ellipsis was the difference between "it failed" and
+  /// "it failed because the provider timed out". Console-grade detail lives one
+  /// tap away in the technical panel.
   Widget _generationErrorCard({bool compact = false}) {
     final message = _generationError;
     if (message == null) return const SizedBox.shrink();
+    final hasPartial = (_lastPartialHtml ?? '').trim().isNotEmpty;
     return Container(
+      key: const Key('form-generation-error'),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -2117,29 +2663,67 @@ class CreateScreenState extends State<CreateScreen> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: const Color(0xFFFF6B6B)),
       ),
-      child: Row(children: [
-        const Icon(Icons.error_outline, size: 16, color: Color(0xFFFF6B6B)),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            message,
-            maxLines: compact ? 2 : 4,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 12, color: Colors.white70),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Icon(Icons.error_outline, size: 16, color: Color(0xFFFF6B6B)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
+            ),
           ),
-        ),
-        const SizedBox(width: 6),
-        TextButton(
-          onPressed: () {
-            final provider = _activeProvider;
-            if (provider != null && provider.isConfigured) {
-              _generateWithAI(provider);
-            }
-          },
-          child: const Text('Retry', style: TextStyle(fontSize: 12)),
-        ),
+        ]),
+        const SizedBox(height: 6),
+        Wrap(spacing: 4, runSpacing: 0, children: [
+          TextButton.icon(
+            key: const Key('form-generation-error-details'),
+            onPressed: () => setState(() => _showGenLog = true),
+            icon: const Icon(Icons.terminal, size: 14),
+            label: const Text('Details', style: TextStyle(fontSize: 12)),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF9DB2FF),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+          if (hasPartial)
+            TextButton.icon(
+              key: const Key('form-generation-recover'),
+              onPressed: _recoverPartialOutput,
+              icon: const Icon(Icons.restore, size: 14),
+              label:
+                  const Text('Recover partial', style: TextStyle(fontSize: 12)),
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFFFFC46B),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          TextButton(
+            key: const Key('form-generation-error-retry'),
+            onPressed: () {
+              final provider = _activeProvider;
+              if (provider != null && provider.isConfigured) {
+                _generateWithAI(provider);
+              }
+            },
+            child: const Text('Retry', style: TextStyle(fontSize: 12)),
+          ),
+        ]),
       ]),
     );
+  }
+
+  /// Loads the unfinished output into the editor so a failed generation is not
+  /// a total loss. The user is told it is partial and must fix it.
+  void _recoverPartialOutput() {
+    final partial = _lastPartialHtml;
+    if (partial == null || partial.trim().isEmpty) return;
+    final project = AppProject.parseModelOutput(partial);
+    final html = project.entryHtml.trim().isEmpty ? partial : project.entryHtml;
+    _useThisHtml(html);
+    _addGenLog('recovered partial output into the editor',
+        level: GenerationLogLevel.warning);
+    _snack('Partial app loaded. It is unfinished - check it before building.');
   }
 
   void _backFromForm() {
@@ -2153,7 +2737,11 @@ class CreateScreenState extends State<CreateScreen> {
 
   Widget _formView() {
     final isEdit = _editingId != null;
-    final label = _mode == 'web' ? 'Website as App' : _mode == 'ai' ? 'AI App' : 'Demo App';
+    final label = _mode == 'web'
+        ? 'Website as App'
+        : _mode == 'ai'
+            ? 'AI App'
+            : 'Demo App';
     return SingleChildScrollView(
       controller: _formScrollController,
       padding: const EdgeInsets.fromLTRB(24, 32, 24, 40),
@@ -2163,27 +2751,38 @@ class CreateScreenState extends State<CreateScreen> {
           GestureDetector(
             onTap: _backFromForm,
             child: Container(
-              width: 38, height: 38,
-              decoration: BoxDecoration(color: const Color(0xFF1A1A2E), borderRadius: BorderRadius.circular(10)),
-              child: const Icon(Icons.arrow_back, size: 18, color: Colors.white54),
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                  color: const Color(0xFF1A1A2E),
+                  borderRadius: BorderRadius.circular(10)),
+              child:
+                  const Icon(Icons.arrow_back, size: 18, color: Colors.white54),
             ),
           ),
           const SizedBox(width: 12),
-          Expanded(child: Column(
+          Expanded(
+              child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(isEdit ? 'Editing' : 'New $label',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold)),
               if (isEdit && _nameController.text.isNotEmpty)
-                Text(_nameController.text, style: const TextStyle(fontSize: 12, color: Colors.white38)),
+                Text(_nameController.text,
+                    style:
+                        const TextStyle(fontSize: 12, color: Colors.white38)),
             ],
           )),
           GestureDetector(
             onTap: _backFromForm,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(color: const Color(0xFF1A1A2E), borderRadius: BorderRadius.circular(8)),
-              child: const Text('Cancel', style: TextStyle(fontSize: 13, color: Colors.white54)),
+              decoration: BoxDecoration(
+                  color: const Color(0xFF1A1A2E),
+                  borderRadius: BorderRadius.circular(8)),
+              child: const Text('Cancel',
+                  style: TextStyle(fontSize: 13, color: Colors.white54)),
             ),
           ),
         ]),
@@ -2197,21 +2796,38 @@ class CreateScreenState extends State<CreateScreen> {
               onTap: _openIconEditor,
               borderRadius: BorderRadius.circular(14),
               child: Stack(children: [
-                IconPreview(config: _iconConfig.elements.isEmpty ? _ensureIconConfig(_nameController.text.trim()) : _iconConfig, size: 60),
-                Positioned(right: -2, bottom: -2, child: Container(
-                  width: 24, height: 24,
-                  decoration: BoxDecoration(color: const Color(0xFF4FC3F7), borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFF0D0D1A), width: 2)),
-                  child: const Icon(Icons.edit, size: 12, color: Color(0xFF0D0D1A)),
-                )),
+                IconPreview(
+                    config: _iconConfig.elements.isEmpty
+                        ? _ensureIconConfig(_nameController.text.trim())
+                        : _iconConfig,
+                    size: 60),
+                Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
+                          color: const Color(0xFF4FC3F7),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                              color: const Color(0xFF0D0D1A), width: 2)),
+                      child: const Icon(Icons.edit,
+                          size: 12, color: Color(0xFF0D0D1A)),
+                    )),
               ]),
             ),
           ),
           const SizedBox(width: 14),
-          Expanded(child: TextField(
+          Expanded(
+              child: TextField(
             controller: _nameController,
-            style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
-            decoration: const InputDecoration(hintText: 'App Name', contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
+            style: const TextStyle(
+                color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+            decoration: const InputDecoration(
+                hintText: 'App Name',
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
             textCapitalization: TextCapitalization.words,
           )),
         ]),
@@ -2230,11 +2846,13 @@ class CreateScreenState extends State<CreateScreen> {
               ),
               child: Row(children: [
                 Container(
-                  width: 26, height: 26,
+                  width: 26,
+                  height: 26,
                   decoration: BoxDecoration(
                     color: _appTheme.splashBackground != 0
                         ? Color(_appTheme.splashBackground)
-                        : Color(_iconConfig.bgGradient != null && _iconConfig.bgGradient!.isNotEmpty
+                        : Color(_iconConfig.bgGradient != null &&
+                                _iconConfig.bgGradient!.isNotEmpty
                             ? _iconConfig.bgGradient!.first
                             : _iconConfig.bgColor),
                     borderRadius: BorderRadius.circular(7),
@@ -2246,7 +2864,8 @@ class CreateScreenState extends State<CreateScreen> {
                   child: Text('Splash & system bars',
                       style: TextStyle(fontSize: 13, color: Colors.white70)),
                 ),
-                const Icon(Icons.chevron_right, size: 18, color: Colors.white24),
+                const Icon(Icons.chevron_right,
+                    size: 18, color: Colors.white24),
               ]),
             ),
           ),
@@ -2262,55 +2881,87 @@ class CreateScreenState extends State<CreateScreen> {
   void _validateUrl() {
     final url = _urlController.text.trim();
     setState(() {
-      if (url.isEmpty) { _urlError = null; }
-      else if (!url.startsWith('http://') && !url.startsWith('https://')) { _urlError = 'Must start with http:// or https://'; }
-      else if (url == 'http://' || url == 'https://') { _urlError = 'Enter a complete URL'; }
-      else if (!url.contains('.')) { _urlError = 'Enter a valid URL'; }
-      else { _urlError = null; }
+      if (url.isEmpty) {
+        _urlError = null;
+      } else if (!url.startsWith('http://') && !url.startsWith('https://')) {
+        _urlError = 'Must start with http:// or https://';
+      } else if (url == 'http://' || url == 'https://') {
+        _urlError = 'Enter a complete URL';
+      } else if (!url.contains('.')) {
+        _urlError = 'Enter a valid URL';
+      } else {
+        _urlError = null;
+      }
     });
   }
 
-  Widget _webFields() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    const Text('URL', style: TextStyle(fontSize: 13, color: Colors.white54)),
-    const SizedBox(height: 8),
-    TextField(controller: _urlController, style: const TextStyle(color: Colors.white, fontSize: 14),
-      decoration: InputDecoration(hintText: 'https://example.com', errorText: _urlError),
-      keyboardType: TextInputType.url,
-      onChanged: (_) { if (_urlError != null) _validateUrl(); },
-      onEditingComplete: _validateUrl),
-    _advancedSettings(),
-    const SizedBox(height: 24),
-    h.buildActionButton(label: 'Build App', onPressed: _isBuilding ? null : _buildWebApp, icon: Icons.rocket_launch),
-  ]);
+  Widget _webFields() =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('URL',
+            style: TextStyle(fontSize: 13, color: Colors.white54)),
+        const SizedBox(height: 8),
+        TextField(
+            controller: _urlController,
+            style: const TextStyle(color: Colors.white, fontSize: 14),
+            decoration: InputDecoration(
+                hintText: 'https://example.com', errorText: _urlError),
+            keyboardType: TextInputType.url,
+            onChanged: (_) {
+              if (_urlError != null) _validateUrl();
+            },
+            onEditingComplete: _validateUrl),
+        _advancedSettings(),
+        const SizedBox(height: 24),
+        h.buildActionButton(
+            label: 'Build App',
+            onPressed: _isBuilding ? null : _buildWebApp,
+            icon: Icons.rocket_launch),
+      ]);
 
   // ── AI ──
   Widget _aiFields() {
     if (_activeProvider == null && !_loadingProvider) _loadActiveProvider();
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       // Section 1: Describe
-      _section('Describe your app', _descExpanded, () => setState(() => _descExpanded = !_descExpanded),
+      _section(
+        'Describe your app',
+        _descExpanded,
+        () => setState(() => _descExpanded = !_descExpanded),
         done: _genMethod.isNotEmpty || _generatedPrompt.isNotEmpty,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const SizedBox(height: 8),
           Stack(children: [
-            TextField(controller: _descController, style: const TextStyle(color: Colors.white), maxLines: 4,
-              decoration: const InputDecoration(hintText: 'What should the app do?', contentPadding: EdgeInsets.fromLTRB(12, 12, 48, 12)),
-              textCapitalization: TextCapitalization.sentences),
-            Positioned(right: 4, bottom: 4, child: GestureDetector(
-              onTap: _voiceInput,
-              child: Container(
-                width: 36, height: 36,
-                decoration: BoxDecoration(color: const Color(0xFF0F3460), borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.mic, size: 18, color: Color(0xFF4FC3F7)),
-              ),
-            )),
+            TextField(
+                controller: _descController,
+                style: const TextStyle(color: Colors.white),
+                maxLines: 4,
+                decoration: const InputDecoration(
+                    hintText: 'What should the app do?',
+                    contentPadding: EdgeInsets.fromLTRB(12, 12, 48, 12)),
+                textCapitalization: TextCapitalization.sentences),
+            Positioned(
+                right: 4,
+                bottom: 4,
+                child: GestureDetector(
+                  onTap: _voiceInput,
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF0F3460),
+                        borderRadius: BorderRadius.circular(10)),
+                    child: const Icon(Icons.mic,
+                        size: 18, color: Color(0xFF4FC3F7)),
+                  ),
+                )),
           ]),
           const SizedBox(height: 16),
           const Text('Choose how to generate the code for your app.',
               style: TextStyle(fontSize: 12, color: Colors.white38)),
           const SizedBox(height: 10),
           Row(children: [
-            Expanded(child: _genButton(
+            Expanded(
+                child: _genButton(
               icon: Icons.content_paste,
               label: 'AI Manual',
               sublabel: 'Copy-paste',
@@ -2318,13 +2969,20 @@ class CreateScreenState extends State<CreateScreen> {
               onTap: () => setState(() => _genMethod = 'manual'),
             )),
             const SizedBox(width: 10),
-            Expanded(child: _genButton(
+            Expanded(
+                child: _genButton(
               icon: Icons.auto_awesome,
               label: 'AI API',
               sublabel: _activeProvider != null && _activeProvider!.isConfigured
-                  ? _activeProvider!.selectedModel.split('/').last.split('-').take(3).join('-')
+                  ? _activeProvider!.selectedModel
+                      .split('/')
+                      .last
+                      .split('-')
+                      .take(3)
+                      .join('-')
                   : 'Set up an AI provider',
-              warning: _activeProvider == null || !_activeProvider!.isConfigured,
+              warning:
+                  _activeProvider == null || !_activeProvider!.isConfigured,
               selected: _genMethod == 'api',
               onTap: () => _selectAiApi(),
             )),
@@ -2332,14 +2990,22 @@ class CreateScreenState extends State<CreateScreen> {
           if (_genMethod.isNotEmpty) ...[
             const SizedBox(height: 10),
             if (_genMethod == 'manual')
-              const Padding(padding: EdgeInsets.only(bottom: 10),
-                child: Text('This will generate a detailed prompt containing all technical instructions. Copy the prompt to any AI assistant, and paste the HTML code it returns back here.',
-                  style: TextStyle(fontSize: 11, color: Colors.white38)))
+              const Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: Text(
+                      'This will generate a detailed prompt containing all technical instructions. Copy the prompt to any AI assistant, and paste the HTML code it returns back here.',
+                      style: TextStyle(fontSize: 11, color: Colors.white38)))
             else if (_genMethod == 'api')
-              Padding(padding: const EdgeInsets.only(bottom: 10),
-                child: Text('Your app description will be sent to ${_activeProvider?.selectedModel.split('/').last ?? "the AI"} along with the technical documentation. The response appears below.',
-                  style: const TextStyle(fontSize: 11, color: Colors.white38))),
-            if (_genMethod == 'api' && _editingId != null && _htmlController.text.trim().startsWith('<') && _conversation.isEmpty)
+              Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                      'Your app description will be sent to ${_activeProvider?.selectedModel.split('/').last ?? "the AI"} along with the technical documentation. The response appears below.',
+                      style: const TextStyle(
+                          fontSize: 11, color: Colors.white38))),
+            if (_genMethod == 'api' &&
+                _editingId != null &&
+                _htmlController.text.trim().startsWith('<') &&
+                _conversation.isEmpty)
               h.buildActionButton(
                 label: 'Edit with AI',
                 icon: Icons.edit,
@@ -2351,18 +3017,25 @@ class CreateScreenState extends State<CreateScreen> {
                     ? 'Creating prompt...'
                     : (_genMethod == 'api'
                         ? 'Generate'
-                        : (_editingId != null ? 'Create Update Prompt' : 'Create Prompt for AI')),
-                icon: _genMethod == 'api' ? Icons.auto_awesome : Icons.content_paste,
-                onPressed: (_aiGenerating || _promptGenerating) ? null : () {
-                  if (_genMethod == 'manual') {
-                    _generatePrompt();
-                  } else if (_activeProvider != null && _activeProvider!.isConfigured) {
-                    _generateWithAI(_activeProvider!);
-                  } else {
-                    // No usable provider: open the setup instead of doing nothing.
-                    _selectAiApi();
-                  }
-                },
+                        : (_editingId != null
+                            ? 'Create Update Prompt'
+                            : 'Create Prompt for AI')),
+                icon: _genMethod == 'api'
+                    ? Icons.auto_awesome
+                    : Icons.content_paste,
+                onPressed: (_aiGenerating || _promptGenerating)
+                    ? null
+                    : () {
+                        if (_genMethod == 'manual') {
+                          _generatePrompt();
+                        } else if (_activeProvider != null &&
+                            _activeProvider!.isConfigured) {
+                          _generateWithAI(_activeProvider!);
+                        } else {
+                          // No usable provider: open the setup instead of doing nothing.
+                          _selectAiApi();
+                        }
+                      },
               ),
             if (_aiGenerating) ...[
               const SizedBox(height: 10),
@@ -2372,6 +3045,22 @@ class CreateScreenState extends State<CreateScreen> {
               const SizedBox(height: 10),
               _generationErrorCard(),
             ],
+            // One collapsed row for everything technical. It never opens by
+            // itself, so the builder stays readable while it streams.
+            if (_genLog.isNotEmpty ||
+                _htmlController.text.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              GenerationLogPanel(
+                entries: List<GenerationLogEntry>.unmodifiable(_genLog),
+                code: _htmlController.text.trim().isEmpty
+                    ? null
+                    : _htmlController.text,
+                busy: _aiGenerating || _backgroundBusy,
+                expanded: _showGenLog,
+                onExpansionChanged: (value) =>
+                    setState(() => _showGenLog = value),
+              ),
+            ],
           ],
         ]),
       ),
@@ -2379,33 +3068,46 @@ class CreateScreenState extends State<CreateScreen> {
       // Section 2a: AI Conversation (when using API)
       if (_genMethod == 'api' && _conversation.isNotEmpty) ...[
         const SizedBox(height: 10),
-        _section('AI Conversation', true, () {},
-          done: _selectedHtml != null,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _section(
+          'AI Conversation',
+          _convExpanded,
+          () => setState(() => _convExpanded = !_convExpanded),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const SizedBox(height: 8),
-            const Text('Use the text field below to ask for changes. Each message includes the full conversation history.',
+            const Text(
+                'Use the text field below to ask for changes. Each message includes the full conversation history.',
                 style: TextStyle(fontSize: 11, color: Colors.white38)),
             const SizedBox(height: 8),
             // Messages
             ..._conversation.map((msg) => _chatBubble(msg)),
-            if (_aiGenerating)
-              _generatingIndicator(),
+            if (_aiGenerating) _generatingIndicator(),
             if (!_aiGenerating && _conversation.isNotEmpty) ...[
               const SizedBox(height: 10),
               Row(children: [
-                Expanded(child: TextField(
+                Expanded(
+                    child: TextField(
                   controller: _followUpController,
                   style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: InputDecoration(hintText: _editingId != null ? 'What should change?' : 'Ask for changes...', contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
+                  decoration: InputDecoration(
+                      hintText: _editingId != null
+                          ? 'What should change?'
+                          : 'Ask for changes...',
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12)),
                   onSubmitted: (_) => _sendFollowUp(),
                 )),
                 const SizedBox(width: 8),
                 GestureDetector(
                   onTap: _sendFollowUp,
                   child: Container(
-                    width: 44, height: 44,
-                    decoration: BoxDecoration(color: const Color(0xFF0F3460), borderRadius: BorderRadius.circular(12)),
-                    child: const Icon(Icons.send, size: 18, color: Color(0xFF4FC3F7)),
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF0F3460),
+                        borderRadius: BorderRadius.circular(12)),
+                    child: const Icon(Icons.send,
+                        size: 18, color: Color(0xFF4FC3F7)),
                   ),
                 ),
               ]),
@@ -2418,106 +3120,198 @@ class CreateScreenState extends State<CreateScreen> {
       if (_genMethod == 'manual') ...[
         if (_promptVisible) ...[
           const SizedBox(height: 10),
-          _section('Copy prompt to AI', _promptExpanded, () => setState(() => _promptExpanded = !_promptExpanded), done: _promptCopied,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          _section(
+            'Copy prompt to AI',
+            _promptExpanded,
+            () => setState(() => _promptExpanded = !_promptExpanded),
+            done: _promptCopied,
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               const SizedBox(height: 8),
-              const Text('Send this prompt to an AI assistant. The prompt contains the bridge documentation and your app description. It is saved on this device, so you can come back to it later.',
+              const Text(
+                  'Send this prompt to an AI assistant. The prompt contains the bridge documentation and your app description. It is saved on this device, so you can come back to it later.',
                   style: TextStyle(fontSize: 11, color: Colors.white38)),
               const SizedBox(height: 10),
               // Variant toggle — Full (works anywhere) vs Linked (short, needs an AI that can fetch URLs).
               Row(children: [
-                Expanded(child: GestureDetector(
+                Expanded(
+                    child: GestureDetector(
                   onTap: () => setState(() => _promptVariant = 'full'),
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     decoration: BoxDecoration(
-                      color: _promptVariant == 'full' ? const Color(0xFF1E3A5F) : const Color(0xFF0A0A14),
-                      borderRadius: const BorderRadius.horizontal(left: Radius.circular(8)),
-                      border: Border.all(color: _promptVariant == 'full' ? const Color(0xFF4FC3F7) : const Color(0xFF222232)),
+                      color: _promptVariant == 'full'
+                          ? const Color(0xFF1E3A5F)
+                          : const Color(0xFF0A0A14),
+                      borderRadius: const BorderRadius.horizontal(
+                          left: Radius.circular(8)),
+                      border: Border.all(
+                          color: _promptVariant == 'full'
+                              ? const Color(0xFF4FC3F7)
+                              : const Color(0xFF222232)),
                     ),
-                    child: Center(child: Text('Full (${(_generatedPrompt.length / 1024).toStringAsFixed(1)} KB)',
-                        style: TextStyle(fontSize: 11, color: _promptVariant == 'full' ? Colors.white : Colors.white54))),
+                    child: Center(
+                        child: Text(
+                            'Full (${(_generatedPrompt.length / 1024).toStringAsFixed(1)} KB)',
+                            style: TextStyle(
+                                fontSize: 11,
+                                color: _promptVariant == 'full'
+                                    ? Colors.white
+                                    : Colors.white54))),
                   ),
                 )),
-                Expanded(child: GestureDetector(
+                Expanded(
+                    child: GestureDetector(
                   onTap: () => setState(() => _promptVariant = 'linked'),
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     decoration: BoxDecoration(
-                      color: _promptVariant == 'linked' ? const Color(0xFF1E3A5F) : const Color(0xFF0A0A14),
-                      borderRadius: const BorderRadius.horizontal(right: Radius.circular(8)),
-                      border: Border.all(color: _promptVariant == 'linked' ? const Color(0xFF4FC3F7) : const Color(0xFF222232)),
+                      color: _promptVariant == 'linked'
+                          ? const Color(0xFF1E3A5F)
+                          : const Color(0xFF0A0A14),
+                      borderRadius: const BorderRadius.horizontal(
+                          right: Radius.circular(8)),
+                      border: Border.all(
+                          color: _promptVariant == 'linked'
+                              ? const Color(0xFF4FC3F7)
+                              : const Color(0xFF222232)),
                     ),
-                    child: Center(child: Text('Linked (${(_generatedLinkedPrompt.length / 1024).toStringAsFixed(1)} KB)',
-                        style: TextStyle(fontSize: 11, color: _promptVariant == 'linked' ? Colors.white : Colors.white54))),
+                    child: Center(
+                        child: Text(
+                            'Linked (${(_generatedLinkedPrompt.length / 1024).toStringAsFixed(1)} KB)',
+                            style: TextStyle(
+                                fontSize: 11,
+                                color: _promptVariant == 'linked'
+                                    ? Colors.white
+                                    : Colors.white54))),
                   ),
                 )),
               ]),
               const SizedBox(height: 6),
               Text(
                 _promptVariant == 'full'
-                  ? 'Full prompt works with any AI. Large.'
-                  : 'Short prompt that points to the hosted spec. Use with Claude.ai, ChatGPT (browsing), Gemini.',
+                    ? 'Full prompt works with any AI. Large.'
+                    : 'Short prompt that points to the hosted spec. Use with Claude.ai, ChatGPT (browsing), Gemini.',
                 style: const TextStyle(fontSize: 10, color: Colors.white38),
               ),
               const SizedBox(height: 8),
               Container(
-                width: double.infinity, constraints: const BoxConstraints(maxHeight: 180),
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 180),
                 padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: const Color(0xFF0A0A14), borderRadius: BorderRadius.circular(10)),
-                child: SingleChildScrollView(child: Text(
-                  _promptVariant == 'full' ? _generatedPrompt : _generatedLinkedPrompt,
-                  style: const TextStyle(fontSize: 10, fontFamily: 'monospace', color: Colors.white38))),
+                decoration: BoxDecoration(
+                    color: const Color(0xFF0A0A14),
+                    borderRadius: BorderRadius.circular(10)),
+                child: SingleChildScrollView(
+                    child: Text(
+                        _promptVariant == 'full'
+                            ? _generatedPrompt
+                            : _generatedLinkedPrompt,
+                        style: const TextStyle(
+                            fontSize: 10,
+                            fontFamily: 'monospace',
+                            color: Colors.white38))),
               ),
               const SizedBox(height: 10),
               Row(children: [
-                Expanded(child: h.buildActionButton(label: 'Copy', icon: Icons.copy, onPressed: () {
-                  final text = _promptVariant == 'full' ? _generatedPrompt : _generatedLinkedPrompt;
-                  Clipboard.setData(ClipboardData(text: text));
-                  setState(() { _promptCopied = true; _promptExpanded = false; });
-                  _snack('Copied! Paste into your AI assistant.');
-                })),
+                Expanded(
+                    child: h.buildActionButton(
+                        label: 'Copy',
+                        icon: Icons.copy,
+                        onPressed: () {
+                          final text = _promptVariant == 'full'
+                              ? _generatedPrompt
+                              : _generatedLinkedPrompt;
+                          Clipboard.setData(ClipboardData(text: text));
+                          setState(() {
+                            _promptCopied = true;
+                            _promptExpanded = false;
+                          });
+                          _snack('Copied! Paste into your AI assistant.');
+                        })),
                 const SizedBox(width: 10),
-                Expanded(child: h.buildActionButton(label: 'Share', icon: Icons.share, secondary: true, onPressed: () {
-                  final text = _promptVariant == 'full' ? _generatedPrompt : _generatedLinkedPrompt;
-                  final name = _nameController.text.trim().replaceAll(RegExp(r'[^\w]'), '_').toLowerCase();
-                  Generator.shareText(content: text, filename: '${name.isEmpty ? "prompt" : name}_prompt.txt');
-                  setState(() { _promptCopied = true; });
-                })),
+                Expanded(
+                    child: h.buildActionButton(
+                        label: 'Share',
+                        icon: Icons.share,
+                        secondary: true,
+                        onPressed: () {
+                          final text = _promptVariant == 'full'
+                              ? _generatedPrompt
+                              : _generatedLinkedPrompt;
+                          final name = _nameController.text
+                              .trim()
+                              .replaceAll(RegExp(r'[^\w]'), '_')
+                              .toLowerCase();
+                          Generator.shareText(
+                              content: text,
+                              filename:
+                                  '${name.isEmpty ? "prompt" : name}_prompt.txt');
+                          setState(() {
+                            _promptCopied = true;
+                          });
+                        })),
               ]),
               const SizedBox(height: 8),
-              h.buildActionButton(label: 'Save to Downloads', icon: Icons.download, secondary: true, onPressed: () async {
-                try {
-                  final text = _promptVariant == 'full' ? _generatedPrompt : _generatedLinkedPrompt;
-                  final name = _nameController.text.trim().replaceAll(RegExp(r'[^\w]'), '_').toLowerCase();
-                  final filename = '${name.isEmpty ? "prompt" : name}_prompt.txt';
-                  final dir = Directory('/storage/emulated/0/Download');
-                  if (!dir.existsSync()) dir.createSync(recursive: true);
-                  final file = File('${dir.path}/$filename');
-                  file.writeAsStringSync(text);
-                  setState(() { _promptCopied = true; });
-                  _snack('Saved to Downloads/$filename');
-                } catch (e) {
-                  _snack('Could not save: $e');
-                }
-              }),
+              h.buildActionButton(
+                  label: 'Save to Downloads',
+                  icon: Icons.download,
+                  secondary: true,
+                  onPressed: () async {
+                    try {
+                      final text = _promptVariant == 'full'
+                          ? _generatedPrompt
+                          : _generatedLinkedPrompt;
+                      final name = _nameController.text
+                          .trim()
+                          .replaceAll(RegExp(r'[^\w]'), '_')
+                          .toLowerCase();
+                      final filename =
+                          '${name.isEmpty ? "prompt" : name}_prompt.txt';
+                      final dir = Directory('/storage/emulated/0/Download');
+                      if (!dir.existsSync()) dir.createSync(recursive: true);
+                      final file = File('${dir.path}/$filename');
+                      file.writeAsStringSync(text);
+                      setState(() {
+                        _promptCopied = true;
+                      });
+                      _snack('Saved to Downloads/$filename');
+                    } catch (e) {
+                      _snack('Could not save: $e');
+                    }
+                  }),
             ]),
           ),
         ],
         const SizedBox(height: 10),
-        _section('Paste the AI response', _htmlExpanded, () => setState(() => _htmlExpanded = !_htmlExpanded),
+        _section(
+          'Paste the AI response',
+          _htmlExpanded,
+          () => setState(() => _htmlExpanded = !_htmlExpanded),
           done: _htmlController.text.trim().startsWith('<'),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const SizedBox(height: 8),
-            const Text('Paste the HTML code from the AI response. The code should be a complete HTML file starting with <!DOCTYPE html>.',
+            const Text(
+                'Paste the HTML code from the AI response. The code should be a complete HTML file starting with <!DOCTYPE html>.',
                 style: TextStyle(fontSize: 11, color: Colors.white38)),
             const SizedBox(height: 8),
-            TextField(controller: _htmlController, style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.white),
-              maxLines: 8, onChanged: (_) { if (_bridgeIssues.isNotEmpty) setState(() => _bridgeIssues = []); },
-              decoration: const InputDecoration(hintText: 'Paste HTML here...', hintStyle: TextStyle(fontFamily: 'monospace'))),
+            TextField(
+                controller: _htmlController,
+                style: const TextStyle(
+                    fontSize: 11, fontFamily: 'monospace', color: Colors.white),
+                maxLines: 8,
+                onChanged: (_) {
+                  if (_bridgeIssues.isNotEmpty)
+                    setState(() => _bridgeIssues = []);
+                },
+                decoration: const InputDecoration(
+                    hintText: 'Paste HTML here...',
+                    hintStyle: TextStyle(fontFamily: 'monospace'))),
             const SizedBox(height: 10),
             Row(children: [
-              Expanded(child: OutlinedButton.icon(
+              Expanded(
+                  child: OutlinedButton.icon(
                 onPressed: () async {
                   final d = await Clipboard.getData(Clipboard.kTextPlain);
                   if (!mounted) return;
@@ -2527,24 +3321,38 @@ class CreateScreenState extends State<CreateScreen> {
                     _refreshBridgeIssues(_htmlController.text.trim());
                   }
                 },
-                icon: const Icon(Icons.paste, size: 16), label: const Text('Paste'),
-                style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF4FC3F7), side: const BorderSide(color: Color(0xFF4FC3F7)),
-                  padding: const EdgeInsets.symmetric(vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                icon: const Icon(Icons.paste, size: 16),
+                label: const Text('Paste'),
+                style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF4FC3F7),
+                    side: const BorderSide(color: Color(0xFF4FC3F7)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10))),
               )),
               const SizedBox(width: 10),
-              Expanded(child: OutlinedButton.icon(
+              Expanded(
+                  child: OutlinedButton.icon(
                 onPressed: () async {
-                  final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['html', 'htm', 'txt']);
+                  final r = await FilePicker.platform.pickFiles(
+                      type: FileType.custom,
+                      allowedExtensions: ['html', 'htm', 'txt']);
                   if (!mounted) return;
                   if (r != null && r.files.single.path != null) {
-                    _htmlController.text = _stripMarkdownFences(await File(r.files.single.path!).readAsString());
+                    _htmlController.text = _stripMarkdownFences(
+                        await File(r.files.single.path!).readAsString());
                     if (mounted) setState(() {});
                     _refreshBridgeIssues(_htmlController.text.trim());
                   }
                 },
-                icon: const Icon(Icons.file_open, size: 16), label: const Text('File'),
-                style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFF4FC3F7), side: const BorderSide(color: Color(0xFF4FC3F7)),
-                  padding: const EdgeInsets.symmetric(vertical: 12), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                icon: const Icon(Icons.file_open, size: 16),
+                label: const Text('File'),
+                style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF4FC3F7),
+                    side: const BorderSide(color: Color(0xFF4FC3F7)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10))),
               )),
             ]),
           ]),
@@ -2557,42 +3365,68 @@ class CreateScreenState extends State<CreateScreen> {
         _section(
           'Project files${_projectFiles.isNotEmpty ? ' (${_projectFiles.length})' : ''}',
           _projectExpanded,
-          () { setState(() => _projectExpanded = !_projectExpanded); if (_projectExpanded && _projectFiles.isEmpty) _loadProjectFiles(); },
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          () {
+            setState(() => _projectExpanded = !_projectExpanded);
+            if (_projectExpanded && _projectFiles.isEmpty) _loadProjectFiles();
+          },
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const SizedBox(height: 8),
-            const Text('Files that are shipped next to index.html, so the app can load them with a relative path: <link rel="stylesheet" href="style.css"> or <script src="script.js">.',
+            const Text(
+                'Files that are shipped next to index.html, so the app can load them with a relative path: <link rel="stylesheet" href="style.css"> or <script src="script.js">.',
                 style: TextStyle(fontSize: 11, color: Colors.white38)),
             const SizedBox(height: 10),
             if (_projectFiles.isEmpty)
-              const Padding(padding: EdgeInsets.symmetric(vertical: 12),
-                child: Center(child: Text('No project files', style: TextStyle(fontSize: 12, color: Colors.white24))))
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Center(
+                      child: Text('No project files',
+                          style:
+                              TextStyle(fontSize: 12, color: Colors.white24))))
             else
               ...List.generate(_projectFiles.length, (i) {
                 final f = _projectFiles[i];
                 final name = f['name'] as String;
                 final size = f['size'] as int;
-                final sizeStr = size < 1024 ? '$size B' : '${(size / 1024).toStringAsFixed(0)} KB';
+                final sizeStr = size < 1024
+                    ? '$size B'
+                    : '${(size / 1024).toStringAsFixed(0)} KB';
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(color: const Color(0xFF0A0A14), borderRadius: BorderRadius.circular(8)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF0A0A14),
+                        borderRadius: BorderRadius.circular(8)),
                     child: Row(children: [
-                      const Icon(Icons.code, size: 16, color: Color(0xFF69F0AE)),
+                      const Icon(Icons.code,
+                          size: 16, color: Color(0xFF69F0AE)),
                       const SizedBox(width: 8),
-                      Expanded(child: Text(name, style: const TextStyle(fontSize: 12, color: Colors.white70), overflow: TextOverflow.ellipsis)),
-                      Text(sizeStr, style: const TextStyle(fontSize: 11, color: Colors.white30)),
+                      Expanded(
+                          child: Text(name,
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.white70),
+                              overflow: TextOverflow.ellipsis)),
+                      Text(sizeStr,
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white30)),
                       const SizedBox(width: 8),
                       GestureDetector(
                         onTap: () => _removeProjectFile(name),
-                        child: const Icon(Icons.close, size: 16, color: Color(0xFFFF6B6B)),
+                        child: const Icon(Icons.close,
+                            size: 16, color: Color(0xFFFF6B6B)),
                       ),
                     ]),
                   ),
                 );
               }),
             const SizedBox(height: 8),
-            h.buildActionButton(label: '+ Add project file', icon: Icons.add, secondary: true, onPressed: _addProjectFile),
+            h.buildActionButton(
+                label: '+ Add project file',
+                icon: Icons.add,
+                secondary: true,
+                onPressed: _addProjectFile),
           ]),
         ),
       ],
@@ -2603,46 +3437,79 @@ class CreateScreenState extends State<CreateScreen> {
         _section(
           'App Files${_bundleFiles.isNotEmpty ? ' (${_bundleFiles.length} file${_bundleFiles.length == 1 ? '' : 's'}, ${_bundleTotalSize()})' : ''}',
           _bundleExpanded,
-          () { setState(() => _bundleExpanded = !_bundleExpanded); if (_bundleExpanded && _bundleFiles.isEmpty) _loadBundleFiles(); },
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          () {
+            setState(() => _bundleExpanded = !_bundleExpanded);
+            if (_bundleExpanded && _bundleFiles.isEmpty) _loadBundleFiles();
+          },
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const SizedBox(height: 8),
-            const Text('Add files to bundle into the APK (databases, JSON, images). Accessible via iappyx.storage.readAsset() or extractAsset() at runtime.',
+            const Text(
+                'Add files to bundle into the APK (databases, JSON, images). Accessible via iappyx.storage.readAsset() or extractAsset() at runtime.',
                 style: TextStyle(fontSize: 11, color: Colors.white38)),
             const SizedBox(height: 10),
             if (_bundleFiles.isEmpty)
-              const Padding(padding: EdgeInsets.symmetric(vertical: 12),
-                child: Center(child: Text('No files added', style: TextStyle(fontSize: 12, color: Colors.white24))))
+              const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Center(
+                      child: Text('No files added',
+                          style:
+                              TextStyle(fontSize: 12, color: Colors.white24))))
             else
               ...List.generate(_bundleFiles.length, (i) {
                 final f = _bundleFiles[i];
                 final name = f['name'] as String;
                 final size = f['size'] as int;
-                final sizeStr = size < 1024 ? '$size B' : size < 1024 * 1024 ? '${(size / 1024).toStringAsFixed(0)} KB' : '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
+                final sizeStr = size < 1024
+                    ? '$size B'
+                    : size < 1024 * 1024
+                        ? '${(size / 1024).toStringAsFixed(0)} KB'
+                        : '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(color: const Color(0xFF0A0A14), borderRadius: BorderRadius.circular(8)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF0A0A14),
+                        borderRadius: BorderRadius.circular(8)),
                     child: Row(children: [
-                      const Icon(Icons.insert_drive_file, size: 16, color: Color(0xFF4FC3F7)),
+                      const Icon(Icons.insert_drive_file,
+                          size: 16, color: Color(0xFF4FC3F7)),
                       const SizedBox(width: 8),
-                      Expanded(child: Text(name, style: const TextStyle(fontSize: 12, color: Colors.white70), overflow: TextOverflow.ellipsis)),
-                      Text(sizeStr, style: const TextStyle(fontSize: 11, color: Colors.white30)),
+                      Expanded(
+                          child: Text(name,
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.white70),
+                              overflow: TextOverflow.ellipsis)),
+                      Text(sizeStr,
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white30)),
                       const SizedBox(width: 8),
                       GestureDetector(
                         onTap: () => _removeBundleFile(name),
-                        child: const Icon(Icons.close, size: 16, color: Color(0xFFFF6B6B)),
+                        child: const Icon(Icons.close,
+                            size: 16, color: Color(0xFFFF6B6B)),
                       ),
                     ]),
                   ),
                 );
               }),
             const SizedBox(height: 8),
-            h.buildActionButton(label: '+ Add file', icon: Icons.add, secondary: true, onPressed: _addBundleFile),
-            if (_bundleFiles.fold<int>(0, (sum, f) => sum + (f['size'] as int)) > 10 * 1024 * 1024)
-              const Padding(padding: EdgeInsets.only(top: 6),
-                child: Text('Large bundles increase APK size (files are stored uncompressed in the APK).',
-                  style: TextStyle(fontSize: 10, color: Color(0xFFFF8A65)))),
+            h.buildActionButton(
+                label: '+ Add file',
+                icon: Icons.add,
+                secondary: true,
+                onPressed: _addBundleFile),
+            if (_bundleFiles.fold<int>(
+                    0, (sum, f) => sum + (f['size'] as int)) >
+                10 * 1024 * 1024)
+              const Padding(
+                  padding: EdgeInsets.only(top: 6),
+                  child: Text(
+                      'Large bundles increase APK size (files are stored uncompressed in the APK).',
+                      style:
+                          TextStyle(fontSize: 10, color: Color(0xFFFF8A65)))),
           ]),
         ),
       ],
@@ -2650,24 +3517,38 @@ class CreateScreenState extends State<CreateScreen> {
       _advancedSettings(),
 
       // Section: Preview & Build (both flows)
-      if (_htmlController.text.trim().startsWith('<') || _selectedHtml != null || _selectedDemoId != null) ...[
+      if (_htmlController.text.trim().startsWith('<') ||
+          _selectedHtml != null ||
+          _selectedDemoId != null) ...[
         const SizedBox(height: 10),
-        _section('Preview & Build', true, () {},
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _section(
+          'Preview & Build',
+          true,
+          () {},
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const SizedBox(height: 8),
-            const Text('Preview runs the app in a test environment. Save & Build creates an installable APK on your device.',
+            const Text(
+                'Preview runs the app in a test environment. Save & Build creates an installable APK on your device.',
                 style: TextStyle(fontSize: 11, color: Colors.white38)),
             const SizedBox(height: 8),
             _bridgeWarningCard(),
             h.buildActionButton(
               label: 'Preview',
               icon: Icons.visibility,
-              onPressed: (_htmlController.text.trim().isEmpty && _selectedDemoId == null)
+              onPressed: (_htmlController.text.trim().isEmpty &&
+                      _selectedDemoId == null)
                   ? null
-                  : () { _openPreview(); },
+                  : () {
+                      _openPreview();
+                    },
             ),
             const SizedBox(height: 10),
-            h.buildActionButton(label: 'Save & Build APK', icon: Icons.build, onPressed: _isBuilding ? null : _buildAiApp, secondary: true),
+            h.buildActionButton(
+                label: 'Save & Build APK',
+                icon: Icons.build,
+                onPressed: _isBuilding ? null : _buildAiApp,
+                secondary: true),
           ]),
         ),
       ],
@@ -2705,7 +3586,9 @@ class CreateScreenState extends State<CreateScreen> {
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Icon(icon, size: 16, color: selected ? const Color(0xFF4FC3F7) : Colors.white38),
+            Icon(icon,
+                size: 16,
+                color: selected ? const Color(0xFF4FC3F7) : Colors.white38),
             const SizedBox(width: 8),
             Expanded(
               child: Text(label,
@@ -2717,7 +3600,8 @@ class CreateScreenState extends State<CreateScreen> {
             if (selected)
               const Icon(Icons.check_circle, size: 15, color: Color(0xFF4FC3F7))
             else if (warning)
-              const Icon(Icons.error_outline, size: 15, color: Color(0xFFFFB86B)),
+              const Icon(Icons.error_outline,
+                  size: 15, color: Color(0xFFFFB86B)),
           ]),
           const SizedBox(height: 3),
           Text(
@@ -2743,26 +3627,35 @@ class CreateScreenState extends State<CreateScreen> {
           final elapsed = _genStartTime != null
               ? DateTime.now().difference(_genStartTime!).inSeconds
               : 0;
-          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              const SizedBox(width: 16, height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF4FC3F7))),
-              const SizedBox(width: 10),
-              Text('Generating... ${elapsed}s',
-                  style: const TextStyle(fontSize: 12, color: Colors.white38)),
-              const Spacer(),
-              GestureDetector(
-                onTap: _cancelGeneration,
-                child: const Text('Cancel', style: TextStyle(fontSize: 12, color: Color(0xFFFF6B6B))),
-              ),
-            ]),
-            if (elapsed > 60)
-              const Padding(
-                padding: EdgeInsets.only(left: 26, top: 6),
-                child: Text('Taking longer than usual. You can cancel and try again.',
-                  style: TextStyle(fontSize: 11, color: Colors.white24)),
-              ),
-          ]);
+          return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Color(0xFF4FC3F7))),
+                  const SizedBox(width: 10),
+                  Text('Generating... ${elapsed}s',
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white38)),
+                  const Spacer(),
+                  GestureDetector(
+                    onTap: _cancelGeneration,
+                    child: const Text('Cancel',
+                        style:
+                            TextStyle(fontSize: 12, color: Color(0xFFFF6B6B))),
+                  ),
+                ]),
+                if (elapsed > 60)
+                  const Padding(
+                    padding: EdgeInsets.only(left: 26, top: 6),
+                    child: Text(
+                        'Taking longer than usual. You can cancel and try again.',
+                        style: TextStyle(fontSize: 11, color: Colors.white24)),
+                  ),
+              ]);
         },
       ),
     );
@@ -2780,37 +3673,94 @@ class CreateScreenState extends State<CreateScreen> {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Text(isUser ? 'You' : 'AI', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600,
-              color: isUser ? const Color(0xFF4FC3F7) : const Color(0xFF69F0AE))),
+          Text(isUser ? 'You' : 'AI',
+              style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: isUser
+                      ? const Color(0xFF4FC3F7)
+                      : const Color(0xFF69F0AE))),
           const Spacer(),
           if (isHtml)
             GestureDetector(
               onTap: () => _useThisHtml(msg.content),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: _selectedHtml == msg.content ? const Color(0xFF1B5E20) : const Color(0xFF0F3460),
+                  color: _selectedHtml == msg.content
+                      ? const Color(0xFF1B5E20)
+                      : const Color(0xFF0F3460),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  if (_selectedHtml == msg.content) const Icon(Icons.check, size: 12, color: Color(0xFF69F0AE)),
+                  if (_selectedHtml == msg.content)
+                    const Icon(Icons.check, size: 12, color: Color(0xFF69F0AE)),
                   if (_selectedHtml == msg.content) const SizedBox(width: 4),
                   Text(_selectedHtml == msg.content ? 'Selected' : 'Use This',
-                    style: TextStyle(fontSize: 11, color: _selectedHtml == msg.content ? const Color(0xFF69F0AE) : const Color(0xFF4FC3F7))),
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: _selectedHtml == msg.content
+                              ? const Color(0xFF69F0AE)
+                              : const Color(0xFF4FC3F7))),
                 ]),
               ),
             ),
         ]),
         const SizedBox(height: 6),
         if (isHtml)
-          Text('HTML response (${(msg.content.length / 1024).toStringAsFixed(1)} KB)',
-            style: const TextStyle(fontSize: 11, color: Colors.white24))
+          Text(
+              'HTML response (${(msg.content.length / 1024).toStringAsFixed(1)} KB)',
+              style: const TextStyle(fontSize: 11, color: Colors.white24))
+        else if (isUser && _isComposedRequest(msg.content))
+          _composedRequestBubble(msg.content)
         else
-          Text(msg.content, style: const TextStyle(fontSize: 13, color: Colors.white70)),
+          Text(msg.content,
+              style: const TextStyle(fontSize: 13, color: Colors.white70)),
       ]),
     );
   }
 
+  /// True when a user message is the composed generation request rather than
+  /// something the user typed.
+  ///
+  /// The composed request carries the design contract, the style preset CSS, the
+  /// planner block and the bridge reference - tens of kilobytes. Rendering it as
+  /// a chat bubble made the generation screen one wall of text, and it was never
+  /// what the user wrote. The original description is logged separately, and the
+  /// full request can be copied from here.
+  bool _isComposedRequest(String content) =>
+      content.contains('APP REQUEST:') ||
+      content.contains('APP UPDATE REQUEST:') ||
+      content.contains('DESIGN CONTRACT');
+
+  Widget _composedRequestBubble(String content) {
+    final lines = _countLines(content);
+    return Row(children: [
+      const Icon(Icons.description_outlined, size: 14, color: Colors.white38),
+      const SizedBox(width: 6),
+      Expanded(
+        child: Text(
+          'Generation request \u00B7 '
+          '${(content.length / 1024).toStringAsFixed(1)} KB '
+          '\u00B7 $lines lines',
+          style: const TextStyle(fontSize: 12, color: Colors.white54),
+        ),
+      ),
+      TextButton(
+        key: const Key('chat-copy-request'),
+        onPressed: () {
+          Clipboard.setData(ClipboardData(text: content));
+          _snack('Full request copied.');
+        },
+        style: TextButton.styleFrom(
+          foregroundColor: const Color(0xFF4FC3F7),
+          visualDensity: VisualDensity.compact,
+        ),
+        child: const Text('Copy', style: TextStyle(fontSize: 11)),
+      ),
+    ]);
+  }
 
   // ── Demo ──
   Widget _demoCard((String, String, String, String) t) {
@@ -2818,31 +3768,47 @@ class CreateScreenState extends State<CreateScreen> {
     return GestureDetector(
       onTap: () => setState(() {
         _selectedDemoId = t.$1;
-        if (_nameController.text.isEmpty || [...h.starterTemplates, ...h.demoTemplates].any((x) => x.$3 == _nameController.text)) _nameController.text = t.$3;
-        _iconConfig = IconConfig(bgColor: IconConfig.colorForString(t.$2), elements: [IconElement(content: t.$2)]);
+        if (_nameController.text.isEmpty ||
+            [...h.starterTemplates, ...h.demoTemplates]
+                .any((x) => x.$3 == _nameController.text))
+          _nameController.text = t.$3;
+        _iconConfig = IconConfig(
+            bgColor: IconConfig.colorForString(t.$2),
+            elements: [IconElement(content: t.$2)]);
       }),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
         decoration: BoxDecoration(
           color: sel ? const Color(0xFF0F3460) : const Color(0xFF1A1A2E),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: sel ? const Color(0xFF4FC3F7) : Colors.transparent, width: 1.5),
+          border: Border.all(
+              color: sel ? const Color(0xFF4FC3F7) : Colors.transparent,
+              width: 1.5),
         ),
         padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(t.$2, style: const TextStyle(fontSize: 20)),
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(t.$3, style: TextStyle(fontWeight: FontWeight.w600, fontSize: 11, color: sel ? Colors.white : Colors.white70)),
-            Text(t.$4, style: const TextStyle(fontSize: 9, color: Colors.white38)),
-          ]),
-        ]),
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(t.$2, style: const TextStyle(fontSize: 20)),
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(t.$3,
+                    style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11,
+                        color: sel ? Colors.white : Colors.white70)),
+                Text(t.$4,
+                    style: const TextStyle(fontSize: 9, color: Colors.white38)),
+              ]),
+            ]),
       ),
     );
   }
 
   Widget _demoFields() {
     final widgets = <Widget>[
-      const Text('Select a demo', style: TextStyle(fontSize: 13, color: Colors.white54)),
+      const Text('Select a demo',
+          style: TextStyle(fontSize: 13, color: Colors.white54)),
       const SizedBox(height: 8),
       TextField(
         controller: _demoFilterController,
@@ -2851,12 +3817,12 @@ class CreateScreenState extends State<CreateScreen> {
           // Clear selection if the selected demo is no longer visible under the filter.
           // Avoids the "Build X" action referring to a hidden card.
           if (_selectedDemoId != null && _demoFilter.isNotEmpty) {
-            final stillVisible = [...h.starterTemplates, ...h.demoTemplates].any((t) =>
-              t.$1 == _selectedDemoId && (
-                t.$1.toLowerCase().contains(_demoFilter) ||
-                t.$3.toLowerCase().contains(_demoFilter) ||
-                t.$4.toLowerCase().contains(_demoFilter)
-              ));
+            final stillVisible = [...h.starterTemplates, ...h.demoTemplates]
+                .any((t) =>
+                    t.$1 == _selectedDemoId &&
+                    (t.$1.toLowerCase().contains(_demoFilter) ||
+                        t.$3.toLowerCase().contains(_demoFilter) ||
+                        t.$4.toLowerCase().contains(_demoFilter)));
             if (!stillVisible) _selectedDemoId = null;
           }
         }),
@@ -2865,18 +3831,24 @@ class CreateScreenState extends State<CreateScreen> {
           hintText: 'Filter demos…',
           hintStyle: const TextStyle(color: Colors.white38, fontSize: 14),
           prefixIcon: const Icon(Icons.search, color: Colors.white38, size: 20),
-          suffixIcon: _demoFilter.isEmpty ? null : IconButton(
-            icon: const Icon(Icons.clear, color: Colors.white38, size: 18),
-            onPressed: () {
-              _demoFilterController.clear();
-              setState(() => _demoFilter = '');
-            },
-          ),
+          suffixIcon: _demoFilter.isEmpty
+              ? null
+              : IconButton(
+                  icon:
+                      const Icon(Icons.clear, color: Colors.white38, size: 18),
+                  onPressed: () {
+                    _demoFilterController.clear();
+                    setState(() => _demoFilter = '');
+                  },
+                ),
           filled: true,
           fillColor: Colors.white.withValues(alpha: 0.05),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+          border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide.none),
           isDense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         ),
       ),
       const SizedBox(height: 12),
@@ -2892,7 +3864,11 @@ class CreateScreenState extends State<CreateScreen> {
         if (t.$1.isEmpty) {
           widgets.add(Padding(
             padding: EdgeInsets.only(top: i == 0 ? 0 : 16, bottom: 8),
-            child: Text(t.$3, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white38)),
+            child: Text(t.$3,
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white38)),
           ));
           i++;
         } else if (i + 1 < items.length && items[i + 1].$1.isNotEmpty) {
@@ -2901,7 +3877,8 @@ class CreateScreenState extends State<CreateScreen> {
             child: Row(children: [
               Expanded(child: SizedBox(height: 80, child: _demoCard(t))),
               const SizedBox(width: 8),
-              Expanded(child: SizedBox(height: 80, child: _demoCard(items[i + 1]))),
+              Expanded(
+                  child: SizedBox(height: 80, child: _demoCard(items[i + 1]))),
             ]),
           ));
           i += 2;
@@ -2919,17 +3896,19 @@ class CreateScreenState extends State<CreateScreen> {
       }
     } else {
       // Filtered: flat pair grid, no section headers, match on id/name/description
-      final matches = [...h.starterTemplates, ...h.demoTemplates].where((t) =>
-        t.$1.isNotEmpty && (
-          t.$1.toLowerCase().contains(q) ||
-          t.$3.toLowerCase().contains(q) ||
-          t.$4.toLowerCase().contains(q)
-        )
-      ).toList();
+      final matches = [...h.starterTemplates, ...h.demoTemplates]
+          .where((t) =>
+              t.$1.isNotEmpty &&
+              (t.$1.toLowerCase().contains(q) ||
+                  t.$3.toLowerCase().contains(q) ||
+                  t.$4.toLowerCase().contains(q)))
+          .toList();
       if (matches.isEmpty) {
         widgets.add(const Padding(
           padding: EdgeInsets.symmetric(vertical: 24),
-          child: Center(child: Text('No demos match', style: TextStyle(color: Colors.white38, fontSize: 13))),
+          child: Center(
+              child: Text('No demos match',
+                  style: TextStyle(color: Colors.white38, fontSize: 13))),
         ));
       } else {
         for (int j = 0; j < matches.length; j += 2) {
@@ -2941,8 +3920,9 @@ class CreateScreenState extends State<CreateScreen> {
               Expanded(child: SizedBox(height: 80, child: _demoCard(left))),
               const SizedBox(width: 8),
               right == null
-                ? const Expanded(child: SizedBox())
-                : Expanded(child: SizedBox(height: 80, child: _demoCard(right))),
+                  ? const Expanded(child: SizedBox())
+                  : Expanded(
+                      child: SizedBox(height: 80, child: _demoCard(right))),
             ]),
           ));
         }
@@ -2951,57 +3931,97 @@ class CreateScreenState extends State<CreateScreen> {
     if (_selectedDemoId != null) {
       widgets.add(const SizedBox(height: 12));
       widgets.add(h.buildActionButton(
-        label: 'Build ${[...h.starterTemplates, ...h.demoTemplates].where((t) => t.$1 == _selectedDemoId).firstOrNull?.$3 ?? 'App'}',
-        onPressed: _isBuilding ? null : _buildDemo, icon: Icons.rocket_launch));
+          label: 'Build ${[
+                ...h.starterTemplates,
+                ...h.demoTemplates
+              ].where((t) => t.$1 == _selectedDemoId).firstOrNull?.$3 ?? 'App'}',
+          onPressed: _isBuilding ? null : _buildDemo,
+          icon: Icons.rocket_launch));
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: widgets);
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.start, children: widgets);
   }
 
   // ── Building ──
   Widget _buildingView() => SingleChildScrollView(
-    padding: const EdgeInsets.fromLTRB(24, 32, 24, 40),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Row(children: [
-        if (!_isBuilding)
-          GestureDetector(
-            onTap: () => setState(() { _showBuildLog = false; _log.clear(); }),
-            child: Container(
-              width: 38, height: 38, margin: const EdgeInsets.only(right: 12),
-              decoration: BoxDecoration(color: const Color(0xFF1A1A2E), borderRadius: BorderRadius.circular(10)),
-              child: const Icon(Icons.arrow_back, size: 18, color: Colors.white54),
-            ),
-          ),
-        Expanded(child: _appHeader(_isBuilding ? 'Building...' : 'Build Complete')),
-      ]),
-      const SizedBox(height: 24),
-      if (_isBuilding && _log.isEmpty) const LinearProgressIndicator(color: Color(0xFF4FC3F7), backgroundColor: Color(0xFF1A1A2E)),
-      BuildLog(log: _log),
-      if (!_isBuilding && _log.isNotEmpty) ...[
-        const SizedBox(height: 24),
-        h.buildActionButton(label: 'View in My Apps', onPressed: widget.onViewMyApps, icon: Icons.folder_outlined),
-        const SizedBox(height: 12),
-        h.buildActionButton(label: 'Keep Editing', onPressed: () => setState(() { _showBuildLog = false; _log.clear(); }), icon: Icons.edit, secondary: true),
-        const SizedBox(height: 12),
-        h.buildActionButton(label: 'Create New App', onPressed: _reset, secondary: true),
-      ],
-    ]),
-  );
+        padding: const EdgeInsets.fromLTRB(24, 32, 24, 40),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            if (!_isBuilding)
+              GestureDetector(
+                onTap: () => setState(() {
+                  _showBuildLog = false;
+                  _log.clear();
+                }),
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  margin: const EdgeInsets.only(right: 12),
+                  decoration: BoxDecoration(
+                      color: const Color(0xFF1A1A2E),
+                      borderRadius: BorderRadius.circular(10)),
+                  child: const Icon(Icons.arrow_back,
+                      size: 18, color: Colors.white54),
+                ),
+              ),
+            Expanded(
+                child:
+                    _appHeader(_isBuilding ? 'Building...' : 'Build Complete')),
+          ]),
+          const SizedBox(height: 24),
+          if (_isBuilding && _log.isEmpty)
+            const LinearProgressIndicator(
+                color: Color(0xFF4FC3F7), backgroundColor: Color(0xFF1A1A2E)),
+          BuildLog(log: _log),
+          if (!_isBuilding && _log.isNotEmpty) ...[
+            const SizedBox(height: 24),
+            h.buildActionButton(
+                label: 'View in My Apps',
+                onPressed: widget.onViewMyApps,
+                icon: Icons.folder_outlined),
+            const SizedBox(height: 12),
+            h.buildActionButton(
+                label: 'Keep Editing',
+                onPressed: () => setState(() {
+                      _showBuildLog = false;
+                      _log.clear();
+                    }),
+                icon: Icons.edit,
+                secondary: true),
+            const SizedBox(height: 12),
+            h.buildActionButton(
+                label: 'Create New App', onPressed: _reset, secondary: true),
+          ],
+        ]),
+      );
 
   // ── Shared widgets ──
   Widget _appHeader(String sub) => Row(children: [
-    Container(width: 44, height: 44,
-      decoration: BoxDecoration(color: const Color(0xFF0F3460), borderRadius: BorderRadius.circular(12)),
-      child: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.asset('assets/ic_launcher.png', width: 44, height: 44))),
-    const SizedBox(width: 12),
-    Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('Applix', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-      Text(sub, style: const TextStyle(fontSize: 12, color: Colors.white38)),
-    ]),
-  ]);
+        Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+                color: const Color(0xFF0F3460),
+                borderRadius: BorderRadius.circular(12)),
+            child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.asset('assets/ic_launcher.png',
+                    width: 44, height: 44))),
+        const SizedBox(width: 12),
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Applix',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          Text(sub,
+              style: const TextStyle(fontSize: 12, color: Colors.white38)),
+        ]),
+      ]);
 
-  Widget _section(String title, bool expanded, VoidCallback onToggle, {required Widget child, bool done = false}) {
+  Widget _section(String title, bool expanded, VoidCallback onToggle,
+      {required Widget child, bool done = false}) {
     return Container(
-      decoration: BoxDecoration(color: const Color(0xFF1A1A2E), borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(
+          color: const Color(0xFF1A1A2E),
+          borderRadius: BorderRadius.circular(12)),
       child: Column(children: [
         InkWell(
           onTap: onToggle,
@@ -3009,14 +4029,22 @@ class CreateScreenState extends State<CreateScreen> {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
             child: Row(children: [
-              done ? const Icon(Icons.check_circle, size: 18, color: Color(0xFF69F0AE))
-                   : Icon(expanded ? Icons.expand_less : Icons.expand_more, size: 18, color: Colors.white38),
+              done
+                  ? const Icon(Icons.check_circle,
+                      size: 18, color: Color(0xFF69F0AE))
+                  : Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 18, color: Colors.white38),
               const SizedBox(width: 10),
-              Expanded(child: Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+              Expanded(
+                  child: Text(title,
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w600))),
             ]),
           ),
         ),
-        if (expanded) Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 14), child: child),
+        if (expanded)
+          Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14), child: child),
       ]),
     );
   }
@@ -3048,8 +4076,11 @@ class ProviderSetupPageState extends State<ProviderSetupPage> {
   void initState() {
     super.initState();
     _provider = AiProvider(
-      id: widget.provider.id, name: widget.provider.name, baseUrl: widget.provider.baseUrl,
-      apiKey: widget.provider.apiKey, selectedModel: widget.provider.selectedModel,
+      id: widget.provider.id,
+      name: widget.provider.name,
+      baseUrl: widget.provider.baseUrl,
+      apiKey: widget.provider.apiKey,
+      selectedModel: widget.provider.selectedModel,
       models: List.from(widget.provider.models),
     );
     _keyController = TextEditingController(text: _provider.apiKey);
@@ -3058,7 +4089,8 @@ class ProviderSetupPageState extends State<ProviderSetupPage> {
     _models = List.from(_provider.models);
     // Auto-fetch OpenRouter (public) and custom servers with a URL.
     if (_provider.id == 'openrouter' && _models.isEmpty) _fetchModels();
-    if (_provider.id == 'openai_compatible' && _provider.baseUrl.isNotEmpty) _fetchModels();
+    if (_provider.id == 'openai_compatible' && _provider.baseUrl.isNotEmpty)
+      _fetchModels();
   }
 
   @override
@@ -3078,14 +4110,18 @@ class ProviderSetupPageState extends State<ProviderSetupPage> {
         setState(() => _error = 'Enter the Base URL first');
         return;
       }
-    } else if (_provider.id != 'openrouter' && _keyController.text.trim().isEmpty) {
+    } else if (_provider.id != 'openrouter' &&
+        _keyController.text.trim().isEmpty) {
       return;
     }
     // Save first: the key has to be stored even when the user only taps
     // refresh, and the request must use the key that is currently typed.
     await _autoSave();
     final apiKey = _keyController.text.trim();
-    setState(() { _loading = true; _error = null; });
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       if (_provider.id == 'anthropic') {
         _models = await AiService.fetchAnthropicModels(apiKey);
@@ -3093,20 +4129,26 @@ class ProviderSetupPageState extends State<ProviderSetupPage> {
         _models = await AiService.fetchOpenRouterModels(apiKey);
       } else if (isCustom) {
         _provider.baseUrl = _baseUrlController.text.trim();
-        _models = await AiService.fetchOpenAICompatibleModels(_provider.baseUrl, apiKey);
+        _models = await AiService.fetchOpenAICompatibleModels(
+            _provider.baseUrl, apiKey);
       }
       if (_models.isEmpty) {
         _models = _standardModels(isCustom);
         if (mounted) {
           setState(() {
             _loading = false;
-            _notice = 'The server returned no model list - showing the usual local models. '
+            _notice =
+                'The server returned no model list - showing the usual local models. '
                 'You can also type any model ID above.';
           });
         }
         return;
       }
-      if (mounted) setState(() { _loading = false; _notice = null; });
+      if (mounted)
+        setState(() {
+          _loading = false;
+          _notice = null;
+        });
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -3122,12 +4164,23 @@ class ProviderSetupPageState extends State<ProviderSetupPage> {
   List<AiModel> _standardModels(bool isCustom) {
     final ids = isCustom
         ? const [
-            'llama3.2', 'llama3.1', 'qwen2.5', 'qwen3', 'mistral', 'gemma3',
-            'phi4', 'deepseek-r1', 'command-r', 'gpt-4o-mini', 'gpt-4o',
+            'llama3.2',
+            'llama3.1',
+            'qwen2.5',
+            'qwen3',
+            'mistral',
+            'gemma3',
+            'phi4',
+            'deepseek-r1',
+            'command-r',
+            'gpt-4o-mini',
+            'gpt-4o',
           ]
         : const [
-            'claude-sonnet-4-20250514', 'claude-3-5-haiku-20241022',
-            'gpt-4o', 'gpt-4o-mini',
+            'claude-sonnet-4-20250514',
+            'claude-3-5-haiku-20241022',
+            'gpt-4o',
+            'gpt-4o-mini',
           ];
     return ids.map((id) => AiModel(id: id, name: id)).toList();
   }
@@ -3167,200 +4220,281 @@ class ProviderSetupPageState extends State<ProviderSetupPage> {
         Navigator.pop(context, _provider);
       },
       child: Scaffold(
-      backgroundColor: const Color(0xFF0D0D1A),
-      appBar: AppBar(
         backgroundColor: const Color(0xFF0D0D1A),
-        title: Text(_provider.name, style: const TextStyle(fontSize: 16)),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () async {
-            await _autoSave();
-            if (!mounted) return;
-            Navigator.pop(context, _provider);
-          },
-        ),
-        actions: [
-          TextButton(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0D0D1A),
+          title: Text(_provider.name, style: const TextStyle(fontSize: 16)),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
             onPressed: () async {
               await _autoSave();
               if (!mounted) return;
               Navigator.pop(context, _provider);
             },
-            child: const Text('Save',
-                style: TextStyle(color: Color(0xFF4FC3F7), fontSize: 16)),
           ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (_provider.id == 'openai_compatible') ...[
-            const Text('Base URL', style: TextStyle(fontSize: 13, color: Colors.white54)),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _baseUrlController,
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontFamily: 'monospace'),
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              decoration: InputDecoration(
-                hintText: 'http://192.168.1.20:11434/v1',
-                filled: true, fillColor: const Color(0xFF1A1A2E),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              ),
-              onEditingComplete: () { _autoSave(); _fetchModels(); },
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await _autoSave();
+                if (!mounted) return;
+                Navigator.pop(context, _provider);
+              },
+              child: const Text('Save',
+                  style: TextStyle(color: Color(0xFF4FC3F7), fontSize: 16)),
             ),
-            const SizedBox(height: 6),
-            const Text('Server root or /v1 endpoint. Works with Ollama, LM Studio and vLLM.',
-                style: TextStyle(fontSize: 10, color: Colors.white30)),
-            const SizedBox(height: 20),
           ],
-          Text(_provider.id == 'openai_compatible' ? 'API Key (optional)' : 'API Key',
-              style: const TextStyle(fontSize: 13, color: Colors.white54)),
-          const SizedBox(height: 8),
-          Row(children: [
-            Expanded(child: TextField(
-              controller: _keyController,
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontFamily: 'monospace'),
-              obscureText: true,
-              decoration: InputDecoration(
-                hintText: _provider.id == 'anthropic'
-                    ? 'sk-ant-...'
-                    : _provider.id == 'openai_compatible'
-                        ? 'Leave empty if not required'
-                        : 'sk-or-...',
-                filled: true, fillColor: const Color(0xFF1A1A2E),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              ),
-              onEditingComplete: () { _autoSave(); _fetchModels(); },
-            )),
-            ...[
-              const SizedBox(width: 8),
-              GestureDetector(
-                onTap: _loading ? null : _fetchModels,
-                child: Container(
-                  width: 44, height: 44,
-                  decoration: BoxDecoration(color: const Color(0xFF0F3460), borderRadius: BorderRadius.circular(10)),
-                  child: _loading
-                      ? const Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF4FC3F7)))
-                      : const Icon(Icons.refresh, size: 18, color: Color(0xFF4FC3F7)),
+        ),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (_provider.id == 'openai_compatible') ...[
+              const Text('Base URL',
+                  style: TextStyle(fontSize: 13, color: Colors.white54)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _baseUrlController,
+                style: const TextStyle(
+                    color: Colors.white, fontSize: 13, fontFamily: 'monospace'),
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: 'http://192.168.1.20:11434/v1',
+                  filled: true,
+                  fillColor: const Color(0xFF1A1A2E),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 ),
+                onEditingComplete: () {
+                  _autoSave();
+                  _fetchModels();
+                },
               ),
+              const SizedBox(height: 6),
+              const Text(
+                  'Server root or /v1 endpoint. Works with Ollama, LM Studio and vLLM.',
+                  style: TextStyle(fontSize: 10, color: Colors.white30)),
+              const SizedBox(height: 20),
             ],
-          ]),
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            Text(_error!, style: const TextStyle(fontSize: 11, color: Color(0xFFFF6B6B))),
-          ],
-          if (_notice != null) ...[
+            Text(
+                _provider.id == 'openai_compatible'
+                    ? 'API Key (optional)'
+                    : 'API Key',
+                style: const TextStyle(fontSize: 13, color: Colors.white54)),
             const SizedBox(height: 8),
             Row(children: [
-              Icon(_keyStored ? Icons.check_circle : Icons.warning_amber_rounded,
-                  size: 13, color: _keyStored ? const Color(0xFF69F0AE) : const Color(0xFFFFB86B)),
-              const SizedBox(width: 6),
-              Expanded(child: Text(_notice!,
-                  style: TextStyle(fontSize: 11, color: _keyStored ? const Color(0xFF69F0AE) : const Color(0xFFFFB86B)))),
+              Expanded(
+                  child: TextField(
+                controller: _keyController,
+                style: const TextStyle(
+                    color: Colors.white, fontSize: 13, fontFamily: 'monospace'),
+                obscureText: true,
+                decoration: InputDecoration(
+                  hintText: _provider.id == 'anthropic'
+                      ? 'sk-ant-...'
+                      : _provider.id == 'openai_compatible'
+                          ? 'Leave empty if not required'
+                          : 'sk-or-...',
+                  filled: true,
+                  fillColor: const Color(0xFF1A1A2E),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                ),
+                onEditingComplete: () {
+                  _autoSave();
+                  _fetchModels();
+                },
+              )),
+              ...[
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: _loading ? null : _fetchModels,
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF0F3460),
+                        borderRadius: BorderRadius.circular(10)),
+                    child: _loading
+                        ? const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Color(0xFF4FC3F7)))
+                        : const Icon(Icons.refresh,
+                            size: 18, color: Color(0xFF4FC3F7)),
+                  ),
+                ),
+              ],
             ]),
-          ],
-
-          const SizedBox(height: 20),
-          const Text('Model', style: TextStyle(fontSize: 13, color: Colors.white54)),
-          const SizedBox(height: 8),
-
-          if (_provider.id == 'openai_compatible') ...[
-            TextField(
-              controller: _modelIdController,
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontFamily: 'monospace'),
-              autocorrect: false,
-              decoration: InputDecoration(
-                hintText: 'Model ID, e.g. llama3.2',
-                filled: true, fillColor: const Color(0xFF1A1A2E),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              ),
-              onChanged: (v) => _provider.selectedModel = v.trim(),
-              onEditingComplete: () { _autoSave(); },
-            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(_error!,
+                  style:
+                      const TextStyle(fontSize: 11, color: Color(0xFFFF6B6B))),
+            ],
+            if (_notice != null) ...[
+              const SizedBox(height: 8),
+              Row(children: [
+                Icon(
+                    _keyStored
+                        ? Icons.check_circle
+                        : Icons.warning_amber_rounded,
+                    size: 13,
+                    color: _keyStored
+                        ? const Color(0xFF69F0AE)
+                        : const Color(0xFFFFB86B)),
+                const SizedBox(width: 6),
+                Expanded(
+                    child: Text(_notice!,
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: _keyStored
+                                ? const Color(0xFF69F0AE)
+                                : const Color(0xFFFFB86B)))),
+              ]),
+            ],
+            const SizedBox(height: 20),
+            const Text('Model',
+                style: TextStyle(fontSize: 13, color: Colors.white54)),
             const SizedBox(height: 8),
-          ],
-
-          if (_models.length > 10)
-            TextField(
-              controller: _searchController,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: InputDecoration(
-                hintText: 'Search models...',
-                prefixIcon: const Icon(Icons.search, size: 18, color: Colors.white24),
-                filled: true, fillColor: const Color(0xFF1A1A2E),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              ),
-              onChanged: (v) => setState(() => _searchQuery = v.toLowerCase()),
-            ),
-          if (_models.length > 10) const SizedBox(height: 8),
-
-          if (_models.isEmpty)
-            GestureDetector(
-              onTap: _fetchModels,
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(color: const Color(0xFF1A1A2E), borderRadius: BorderRadius.circular(10)),
-                child: Text(
-                    _provider.id == 'openai_compatible'
-                        ? 'Tap to load models, or enter a Model ID above'
-                        : 'Enter API key and tap refresh to load models',
-                    style: const TextStyle(fontSize: 12, color: Colors.white38), textAlign: TextAlign.center),
-              ),
-            )
-          else
-            ...(_models.where((m) => _searchQuery.isEmpty || m.name.toLowerCase().contains(_searchQuery) || m.id.toLowerCase().contains(_searchQuery)).map((m) {
-              final selected = _provider.selectedModel == m.id;
-              return GestureDetector(
-                onTap: () {
-                  setState(() {
-                    _provider.selectedModel = m.id;
-                    _modelIdController.text = m.id;
-                  });
+            if (_provider.id == 'openai_compatible') ...[
+              TextField(
+                controller: _modelIdController,
+                style: const TextStyle(
+                    color: Colors.white, fontSize: 13, fontFamily: 'monospace'),
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: 'Model ID, e.g. llama3.2',
+                  filled: true,
+                  fillColor: const Color(0xFF1A1A2E),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                ),
+                onChanged: (v) => _provider.selectedModel = v.trim(),
+                onEditingComplete: () {
                   _autoSave();
                 },
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (_models.length > 10)
+              TextField(
+                controller: _searchController,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: 'Search models...',
+                  prefixIcon:
+                      const Icon(Icons.search, size: 18, color: Colors.white24),
+                  filled: true,
+                  fillColor: const Color(0xFF1A1A2E),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide.none),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                ),
+                onChanged: (v) =>
+                    setState(() => _searchQuery = v.toLowerCase()),
+              ),
+            if (_models.length > 10) const SizedBox(height: 8),
+            if (_models.isEmpty)
+              GestureDetector(
+                onTap: _fetchModels,
                 child: Container(
                   width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: selected ? const Color(0xFF0F3460) : const Color(0xFF1A1A2E),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: selected ? const Color(0xFF4FC3F7) : Colors.transparent),
-                  ),
-                  child: Row(children: [
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(m.name, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
-                          color: selected ? Colors.white : Colors.white70)),
-                      if (m.description != null)
-                        Text(m.description!, style: const TextStyle(fontSize: 10, color: Colors.white38)),
-                      if (m.contextLength != null || m.pricePer1mTokens != null)
-                        Text(
-                          [
-                            if (m.contextLength != null) '${(m.contextLength! / 1000).round()}K ctx',
-                            if (m.pricePer1mTokens != null) '\$${m.pricePer1mTokens!.toStringAsFixed(2)}/1M tokens',
-                          ].join(' · '),
-                          style: const TextStyle(fontSize: 9, color: Colors.white24),
-                        ),
-                    ])),
-                    if (selected)
-                      const Icon(Icons.check_circle, size: 18, color: Color(0xFF4FC3F7)),
-                  ]),
+                      color: const Color(0xFF1A1A2E),
+                      borderRadius: BorderRadius.circular(10)),
+                  child: Text(
+                      _provider.id == 'openai_compatible'
+                          ? 'Tap to load models, or enter a Model ID above'
+                          : 'Enter API key and tap refresh to load models',
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white38),
+                      textAlign: TextAlign.center),
                 ),
-              );
-            })),
-
-          const SizedBox(height: 40),
-        ]),
+              )
+            else
+              ...(_models
+                  .where((m) =>
+                      _searchQuery.isEmpty ||
+                      m.name.toLowerCase().contains(_searchQuery) ||
+                      m.id.toLowerCase().contains(_searchQuery))
+                  .map((m) {
+                final selected = _provider.selectedModel == m.id;
+                return GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _provider.selectedModel = m.id;
+                      _modelIdController.text = m.id;
+                    });
+                    _autoSave();
+                  },
+                  child: Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? const Color(0xFF0F3460)
+                          : const Color(0xFF1A1A2E),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color: selected
+                              ? const Color(0xFF4FC3F7)
+                              : Colors.transparent),
+                    ),
+                    child: Row(children: [
+                      Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                            Text(m.name,
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: selected
+                                        ? Colors.white
+                                        : Colors.white70)),
+                            if (m.description != null)
+                              Text(m.description!,
+                                  style: const TextStyle(
+                                      fontSize: 10, color: Colors.white38)),
+                            if (m.contextLength != null ||
+                                m.pricePer1mTokens != null)
+                              Text(
+                                [
+                                  if (m.contextLength != null)
+                                    '${(m.contextLength! / 1000).round()}K ctx',
+                                  if (m.pricePer1mTokens != null)
+                                    '\$${m.pricePer1mTokens!.toStringAsFixed(2)}/1M tokens',
+                                ].join(' · '),
+                                style: const TextStyle(
+                                    fontSize: 9, color: Colors.white24),
+                              ),
+                          ])),
+                      if (selected)
+                        const Icon(Icons.check_circle,
+                            size: 18, color: Color(0xFF4FC3F7)),
+                    ]),
+                  ),
+                );
+              })),
+            const SizedBox(height: 40),
+          ]),
+        ),
       ),
-    ),
     );
   }
 }
-

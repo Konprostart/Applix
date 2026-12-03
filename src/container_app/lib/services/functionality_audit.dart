@@ -57,14 +57,12 @@ class FunctionalityAudit {
   );
 
   /// Markup controls that exist to be acted on.
-  static final RegExp _buttonTag =
-      RegExp(r'<button\b', caseSensitive: false);
+  static final RegExp _buttonTag = RegExp(r'<button\b', caseSensitive: false);
   static final RegExp _activeInput = RegExp(
     r'''<input\b[^>]*\btype\s*=\s*["']?(?:button|submit|reset|checkbox|radio|range)''',
     caseSensitive: false,
   );
-  static final RegExp _selectTag =
-      RegExp(r'<select\b', caseSensitive: false);
+  static final RegExp _selectTag = RegExp(r'<select\b', caseSensitive: false);
   static final RegExp _buttonRole =
       RegExp(r'''\brole\s*=\s*["']button["']''', caseSensitive: false);
   static final RegExp _textInput = RegExp(
@@ -218,7 +216,8 @@ class FunctionalityAudit {
     // behaviour to a regex over the source and do nothing when tapped; this is
     // how a mockup pretends to be interactive.
     final handlerBodies = _handlerBodies(code, html);
-    if ((buttons > 0 || hasForm) && handlerBodies.isNotEmpty &&
+    if ((buttons > 0 || hasForm) &&
+        handlerBodies.isNotEmpty &&
         handlerBodies.every((body) => body.trim().isEmpty)) {
       issues.add(const FunctionalityIssue(
         'empty-handlers',
@@ -287,8 +286,10 @@ class FunctionalityAudit {
     final body = _bodyBlock.firstMatch(html);
     final inner = body?.group(1) ?? html;
     final withoutCode = inner
-        .replaceAll(RegExp(r'<script\b[\s\S]*?</script>', caseSensitive: false), '')
-        .replaceAll(RegExp(r'<style\b[\s\S]*?</style>', caseSensitive: false), '')
+        .replaceAll(
+            RegExp(r'<script\b[\s\S]*?</script>', caseSensitive: false), '')
+        .replaceAll(
+            RegExp(r'<style\b[\s\S]*?</style>', caseSensitive: false), '')
         .replaceAll(_comment, '')
         .replaceAll(RegExp(r'<svg\b[\s\S]*?</svg>', caseSensitive: false), '');
     if (_imgTag.allMatches(withoutCode).isEmpty) return false;
@@ -314,7 +315,8 @@ class FunctionalityAudit {
   ///
   /// It asks for behaviour only: the design already exists, and rewriting it
   /// wastes the output budget on markup again.
-  static String buildRepairMessage(List<FunctionalityIssue> issues) {
+  static String buildRepairMessage(List<FunctionalityIssue> issues,
+      {String? request, List<String> requirements = const []}) {
     final buffer = StringBuffer();
     buffer.writeln('Your app is a static mockup: it renders, but it cannot be '
         'used. That is a failed generation, not a finished app.');
@@ -324,14 +326,29 @@ class FunctionalityAudit {
     buffer.writeln();
     buffer.writeln('Keep the existing layout, copy and styling - change only '
         'what is needed so the app actually works:');
-    buffer.writeln('- every button calls a real function that changes state and '
-        're-renders; no control is decoration');
-    buffer.writeln('- a create form that validates, saves and updates the list');
-    buffer.writeln('- edit and delete (delete behind confirmDialog())');
-    buffer.writeln('- search or filters when the list can exceed five rows');
-    buffer.writeln('- iappyx.save() on every mutation and iappyx.load() on '
-        'start, so data survives a restart');
-    buffer.writeln('- navigation between screens, with every screen reachable');
+    buffer
+        .writeln('- every control calls a real function that changes state and '
+            're-renders; no control is decoration');
+    buffer.writeln('- a form validates, saves and updates what it edits');
+    buffer.writeln('- destructive actions ask for confirmation first');
+    buffer.writeln('- data the app collects is saved with iappyx.save() and '
+        'restored on start, so it survives a restart');
+    buffer.writeln('- every screen the app already has is reachable');
+    buffer.writeln('Add navigation, CRUD or search ONLY where this app has '
+        'screens or records that need them. Do not turn a single-purpose tool '
+        'into a dashboard.');
+    if (requirements.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln('The original request must still be satisfied in full:');
+      for (final requirement in requirements) {
+        buffer.writeln('- $requirement');
+      }
+    }
+    if (request != null && request.trim().isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln('Original request (verbatim, authoritative):');
+      buffer.writeln(request.trim());
+    }
     buffer.writeln('If the app is larger than one answer, return it as one '
         'project JSON block with index.html plus src/app.js so no part is cut.');
     buffer.writeln('Never use an image as the interface.');

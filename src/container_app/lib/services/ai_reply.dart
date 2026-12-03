@@ -16,7 +16,13 @@ class AiReply {
   final bool truncated;
   final String? finishReason;
 
-  const AiReply(this.text, {this.truncated = false, this.finishReason});
+  /// Provider usage counters, when the provider reports them. Shown in the
+  /// collapsible technical panel so a cut-off answer can be diagnosed without
+  /// guessing. Never contains credentials.
+  final String? usage;
+
+  const AiReply(this.text,
+      {this.truncated = false, this.finishReason, this.usage});
 
   @override
   String toString() => 'AiReply(${text.length} chars, truncated=$truncated)';

@@ -30,6 +30,12 @@ HARNESS = ROOT / "tools/runtime_probe_check.js"
 RESULT = ROOT / "src/container_app/lib/widgets/generate_result_view.dart"
 RESULT_TEST = ROOT / "src/container_app/test/generate_result_view_test.dart"
 PARSING_TEST = ROOT / "src/container_app/test/generation_parsing_test.dart"
+PROMPT_BUILDER = ROOT / "src/container_app/lib/services/prompt_builder.dart"
+APP_PLAN = ROOT / "src/container_app/lib/services/app_plan.dart"
+PLANNER_PROMPT = ROOT / "src/container_app/assets/planner_prompt.md"
+PANEL = ROOT / "src/container_app/lib/widgets/generation_log_panel.dart"
+PANEL_TEST = ROOT / "src/container_app/test/generation_log_panel_test.dart"
+FIDELITY_TEST = ROOT / "src/container_app/test/generation_pipeline_fidelity_test.dart"
 
 errors: list[str] = []
 
@@ -57,6 +63,12 @@ read(HARNESS, "runtime probe JS harness")
 result = read(RESULT, "generation result view")
 read(RESULT_TEST, "generation result view tests")
 read(PARSING_TEST, "generation parsing tests")
+prompt_builder = read(PROMPT_BUILDER, "prompt builder")
+app_plan = read(APP_PLAN, "app plan")
+planner = read(PLANNER_PROMPT, "planner prompt")
+panel = read(PANEL, "generation log panel")
+read(PANEL_TEST, "generation log panel tests")
+read(FIDELITY_TEST, "generation pipeline fidelity tests")
 for fixture in ("budget", "fitness"):
     read(GOLDEN_DIR / f"{fixture}.html", f"{fixture} golden fixture")
 
@@ -169,8 +181,41 @@ if "FunctionalityAudit.canBuild(html)" not in create:
     errors.append("the polish pass can turn a working app into a static one again")
 
 # An unfinished answer must never be built. The old code kept the partial text.
-if "_lastGenerationIncomplete = true;" not in create or "throw Exception('The AI output was cut off" not in create:
-    errors.append("create_screen.dart silently accepts a cut-off document again")
+# 0.9.21 moved the decision from an inline `complete` check to
+# GenerationResult.isUsable, so the guard pins the new mechanism: the throw must
+# be driven by isUsable, and the partial output must be kept for recovery rather
+# than built.
+if "if (!result.isUsable) {" not in create:
+    errors.append("create_screen.dart no longer gates the build on "
+                  "GenerationResult.isUsable - a cut-off document can ship again")
+if "throw Exception(_generationFailureMessage(result))" not in create:
+    errors.append("create_screen.dart no longer fails on a unusable generation")
+if "_lastGenerationIncomplete = true;" not in create:
+    errors.append("create_screen.dart no longer records an incomplete generation")
+if "_lastPartialHtml = result.text;" not in create:
+    errors.append("create_screen.dart discards partial output instead of keeping "
+                  "it for recovery")
+
+# The user's request must survive planning, repair and polish.
+if "_originalPrompt = desc;" not in create:
+    errors.append("create_screen.dart no longer keeps the original user prompt")
+if "UserRequirements.missing(" not in create:
+    errors.append("create_screen.dart no longer checks the document against the "
+                  "user's explicit requirements")
+if "UserRequirements.extract(" not in create:
+    errors.append("create_screen.dart no longer extracts explicit requirements")
+if "request: _originalPrompt" not in create:
+    errors.append("repair and polish no longer receive the original request")
+if "UserRequirements.preserveBlock" not in prompt_builder:
+    errors.append("prompt_builder.dart no longer sends the requirements block")
+if "Apply every technical requirement from the instructions above" in prompt_builder:
+    errors.append("prompt_builder.dart tells the model to obey the design contract "
+                  "over the user's request again")
+if "binding spec" in app_plan:
+    errors.append("app_plan.dart calls the plan binding again, so it can override "
+                  "the user's request")
+if "1-5 screens" in planner:
+    errors.append("planner_prompt.md caps the plan at five screens again")
 
 for needle in ("A picture is not an app", "An image as the interface",
                "No JavaScript of your own",

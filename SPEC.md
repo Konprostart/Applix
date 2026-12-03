@@ -31,9 +31,12 @@ Always include the closing tags: every generated HTML file must end with
 `</html>`. Do not stop early or truncate the document, even at the end of a
 long answer — finishing the file takes priority over explaining anything.
 
-Use a multi-file project whenever the app has more than one screen, is longer than
-~600 lines, or shares state between screens. Only small single-screen utilities
-stay in one file. A project is returned as ONE fenced ```json block:
+Use a multi-file project when the app would exceed ~600 lines in one file, or when
+several screens share a large amount of state and splitting keeps the code
+clearer. Screen count alone does not decide it: a tidy two-screen app in one file
+is fine, and splitting a short app only adds places for a path to break. The
+choice must follow the code, not a rule. A project is returned as ONE fenced
+```json block:
 
 ```json
 {"applix":2,"entry":"index.html","name":"Ticker","routes":["/"],
@@ -989,38 +992,55 @@ Also avoid `window.onMessage`, `window.onData`, `window.onError` as callback nam
 6. Use `-webkit-tap-highlight-color: transparent` on interactive elements (buttons, cards, sliders, toggles) to avoid the default WebView tap highlight
 7. NEVER hardcode API keys, passwords, tokens, or credentials in the HTML — the source code is readable by anyone who has the APK. Use `iappyx.save()`/`iappyx.load()` to let the user enter credentials at runtime, or prompt for them on first launch.
 
-## Professional app structure — the shape every non-trivial app has
+## Professional app structure — the conventions a real app follows
 
-A single scrolling page with one list is a prototype. A real app has the
-following, and a missing piece is what makes generated apps feel unfinished:
+A single scrolling page with one list is a prototype. What makes a generated app
+feel finished is the set of conventions below. Apply **the ones your app's content
+actually needs**. A single-purpose tool (timer, calculator, compass, dice) is a
+finished app without a dashboard, a list, a fab or a settings screen - forcing
+those onto it is a defect, not polish.
 
-1. **An app shell.** One `<div class="ax-appbar">` at the top, one scroll area
-   (`.ax-page`), one bottom navigation (`mountBottomNav`). The shell never
-   re-renders; only the screens inside it change.
-2. **Screens as sections, switched by `mountScreens`.** Each screen is
-   `<section class="ax-screen" data-screen="id">` inside one container, and
-   `screens.show('id')` is the only way to change screen. Never toggle screens
-   with your own booleans - that is how two screens end up stacked or none.
-3. **A dashboard first screen.** Totals at the top (`.summary` + `.ax-num`), a
-   chart, and the list underneath. Numbers are the reason the user opens a data
-   app; put them above the fold.
-4. **One primary action.** A `.ax-fab` (or one `.ax-btn--block`) that opens the
-   create form in a sheet. Not five equally weighted buttons.
-5. **A form with validation.** Every field has a `<label for>`; invalid input
-   keeps the sheet open (`close: false`) and calls `showError()` with what is
-   wrong. Valid input saves, re-renders and closes with `closeAllSheets()`.
+The one rule that is not optional: **whatever screens and features the request
+describes must exist, be reachable and work.** The conventions below describe how
+to build them, never which ones to build.
+
+1. **An app shell when the app has more than one screen.** One
+   `<div class="ax-appbar">` at the top, one scroll area (`.ax-page`), one bottom
+   navigation (`mountBottomNav`). The shell never re-renders; only the screens
+   inside it change. A one-screen app needs only the app bar and the page.
+2. **Screens as sections, switched by `mountScreens`** when there is more than
+   one. Each screen is `<section class="ax-screen" data-screen="id">` inside one
+   container, and `screens.show('id')` is the only way to change screen. Never
+   toggle screens with your own booleans - that is how two screens end up stacked
+   or none.
+3. **A dashboard first screen, for data apps.** Totals at the top (`.ax-num`), a
+   chart when the numbers change over time or across categories, and the list
+   underneath. Numbers are the reason the user opens a data app; put them above
+   the fold. An app whose content is not numeric starts with that content instead.
+4. **One primary action** for the screen's main job (`.ax-fab` or one
+   `.ax-btn--block`), not five equally weighted buttons.
+5. **Forms with validation**, wherever the app collects input. Every field has a
+   `<label for>`; invalid input keeps the sheet open (`close: false`) and calls
+   `showError()` with what is wrong. Valid input saves, re-renders and closes with
+   `closeAllSheets()`.
 6. **States.** `.ax-empty` when there is no data, `.ax-skeleton` while loading,
    `toast()` after every mutation, `confirmDialog()` before every destructive
-   action.
-7. **Persistence on every mutation** with `iappyx.save/load`. No save button.
-8. **Settings screen** with at least the theme switch, and a real "clear data"
-   action behind a confirm.
-9. **Search or filters** whenever the list can exceed about five rows.
+   action - for the rows, forms and destructive actions the app actually has.
+7. **Persistence on every mutation** with `iappyx.save/load`, whenever the app
+   stores anything. No save button.
+8. **Settings** when the app has preferences worth exposing (theme, units,
+   defaults), with a real "clear data" action behind a confirm.
+9. **Search or filters** whenever a list the app has can exceed about five rows.
 
-The reference below is a complete, working app with that structure: navigation,
-a validated sheet, search, delete confirmation, a chart, a theme switch and
-persistence. Use it as the skeleton of every app you build - keep its shape and
-replace the domain. Do not fall back to a bare `<div id="app"></div>` shell.
+The reference below is a complete, working app that demonstrates these
+conventions: navigation, a validated sheet, search, delete confirmation, a chart,
+a theme switch and persistence. Read it for *how* each convention is implemented -
+the sheet's `close: false`, the `confirmDialog()` before a delete, the
+`mountScreens` wiring, the save-on-mutation. **Do not copy its shape as a
+template and do not replace the user's app with it.** Build the screens and
+features the request describes, using the same techniques. Even so, never fall
+back to a bare `<div id="app"></div>` shell: a first paint with no content is the
+black screen this platform exists to avoid.
 
 ## Starter template
 ```html

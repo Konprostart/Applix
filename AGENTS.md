@@ -122,6 +122,68 @@ skeleton: that is exactly how generated apps became single-screen pages.
 (`<section class="ax-screen" data-screen="id">`). `tools/e2e/kit-screens.js`
 pins it.
 
+### The user's request is the source of truth
+
+Applix helps the model fulfil the request; it must never quietly replace it with
+Applix's preferred app. This was violated in several places at once and the app
+still looked fine, so the rules are now explicit:
+
+- `PromptBuilder.buildRequest` puts the request **first, verbatim**, and the
+  design contract after it, explicitly subordinate ("the request above always
+  wins"). Do not restore a closing instruction that tells the model to satisfy
+  the technical requirements above the request - that single sentence made the
+  contract outrank the user.
+- `AppPlan.toPromptBlock` must not call the plan binding again; the planner
+  **expands** the request. `planner_prompt.md` must not cap screens or demand a
+  chart from every app.
+- `system_prompt.md` teaches *techniques* from the reference app, not a shape to
+  copy. "Keep its shape and replace the domain" is banned.
+- `UiAuditor.buildPolishMessage` and `FunctionalityAudit.buildRepairMessage` are
+  given the original request and may not impose a dashboard, chart, CRUD or
+  settings screen on an app that does not need them.
+- `create_screen` keeps `_originalPrompt` and `_requirements` for the whole run.
+  `UserRequirements.missing()` compares the finished document against them and
+  `_repairMissingRequirements` sends one **targeted** repair naming only what is
+  absent. It is advisory by design: it never blocks a build, and a rewrite is
+  adopted only if it removes a missing requirement without breaking the app.
+
+Tests that must stay green:
+
+```bash
+dart run tool/dart_checks/user_requirements_check.dart
+# needs Flutter (CI): test/generation_pipeline_fidelity_test.dart
+```
+
+### Continuation must never lose or corrupt work
+
+- Classify an answer **after** stripping a wrapping markdown fence. A complete
+  fenced answer is complete; treating it as truncated made the engine append its
+  own reply into the HTML and then refuse to build a good app.
+- `DocumentCompletion.stitch` must reject refusals (`isRefusal`) - never splice
+  "The document is already complete." into a document.
+- A provider error during a continuation must return the text produced so far
+  with a `GenerationFailure`, not throw it away. `create_screen` keeps it in
+  `_lastPartialHtml` and offers **Recover partial**.
+- `ProviderLimits` owns the per-provider `max_tokens` and the finish-reason
+  vocabulary. Tests: `tool/dart_checks/generation_engine_check.dart` (63
+  assertions).
+
+### The generation screen is a builder, not a console
+
+`lib/widgets/generation_log_panel.dart` holds every technical event and the
+generated source in one **collapsed** row: provider calls, finish reasons, token
+usage, continuation notes, audit decisions and the document itself.
+
+- Collapsed by default; height-capped at about a third of the screen; scrolls
+  internally; collapsed again with one tap.
+- **New events never expand it.** Expansion is owned by the caller
+  (`_showGenLog`) and is never derived from the number of entries.
+- A concise status (project name, stage, elapsed, Cancel) stays visible, and an
+  error is a complete sentence outside the panel, with **Details**, **Recover
+  partial** and **Retry**. Never hide the reason behind an ellipsis.
+- The composed request is summarised, not printed into the chat.
+  Test: `test/generation_log_panel_test.dart`.
+
 ### A generated app must be usable, not just visible
 
 A static mockup renders perfectly, has no JavaScript errors and five controls

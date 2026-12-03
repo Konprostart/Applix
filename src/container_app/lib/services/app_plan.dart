@@ -29,7 +29,7 @@ import 'dart:convert';
 
 class AppPlan {
   static const maxChars = 16000;
-  static const maxScreens = 8;
+  static const maxScreens = 12;
   static const maxEntities = 8;
 
   final Map<String, dynamic> data;
@@ -63,7 +63,9 @@ class AppPlan {
       'entities': entities,
       'flows': _cleanStrings(map['flows'], max: 10, itemMax: 220),
       'persistence': _str(map['persistence'], max: 40),
-      'design': map['design'] is Map ? _cleanDesign(map['design']) : <String, dynamic>{},
+      'design': map['design'] is Map
+          ? _cleanDesign(map['design'])
+          : <String, dynamic>{},
       'acceptance': acceptance,
     };
     final encoded = jsonEncode(clean);
@@ -73,14 +75,42 @@ class AppPlan {
 
   bool get isEmpty => (data['screens'] as List?)?.isEmpty ?? true;
 
+  /// Number of screens the plan asks for (for diagnostics).
+  int get screenCount => (data['screens'] as List?)?.length ?? 0;
+
+  /// Number of data entities the plan asks for (for diagnostics).
+  int get entityCount => (data['entities'] as List?)?.length ?? 0;
+
+  /// The screens as plain maps, for requirement checks.
+  List<Map<String, dynamic>> get screens =>
+      ((data['screens'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+
+  /// Verifiable acceptance statements produced by the planner.
+  List<String> get acceptance =>
+      ((data['acceptance'] as List?) ?? const []).whereType<String>().toList();
+
+  /// The one-sentence product pitch.
+  String get pitch => (data['pitch'] as String?) ?? '';
+
   /// The block appended to the generation request.
+  ///
+  /// The wording matters. It used to present itself as a binding contract, and it was
+  /// placed before the user's description, so a planner that had narrowed the
+  /// request silently overrode it. The plan is now an *expansion* of the request:
+  /// useful concrete detail that must be implemented, but never a replacement for
+  /// something the user asked for.
   String toPromptBlock() {
     const encoder = JsonEncoder.withIndent(' ');
-    return '''APP PLAN (binding spec - implement every screen, entity, flow and acceptance item):
+    return '''APP PLAN (derived from the request above - implement every screen, entity,
+flow and acceptance item; if the plan and the request disagree about a feature the
+user asked for, the request wins and the plan is extended to include it):
 ${encoder.convert(data)}
 
 Use the plan's seed records as the app's first-run data. If the plan is silent on
-something, choose the most useful concrete behaviour. Do not output the plan.''';
+something the request mentions, implement the request. Do not output the plan.''';
   }
 
   static String? _extractJson(String raw) {
@@ -93,12 +123,14 @@ something, choose the most useful concrete behaviour. Do not output the plan.'''
   }
 
   static String _str(Object? value, {int max = 200}) {
-    final text = value is String ? value.trim() : (value == null ? '' : '$value');
+    final text =
+        value is String ? value.trim() : (value == null ? '' : '$value');
     final single = text.replaceAll(RegExp(r'\s+'), ' ').trim();
     return single.length <= max ? single : single.substring(0, max);
   }
 
-  static List<String> _cleanStrings(Object? value, {required int max, int itemMax = 200}) {
+  static List<String> _cleanStrings(Object? value,
+      {required int max, int itemMax = 200}) {
     if (value is! List) return const [];
     final out = <String>[];
     for (final item in value) {

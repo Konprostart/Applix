@@ -8,8 +8,8 @@ android {
         applicationId "com.applix.generated.placeholderx.xxxxxxxx"
         minSdk 26
         targetSdk 34
-        versionCode 900020
-        versionName "0.9.20"
+        versionCode 900021
+        versionName "0.9.21"
     }
     buildTypes {
         release {

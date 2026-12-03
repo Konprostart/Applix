@@ -32,23 +32,25 @@ class UiAuditor {
     if (html.trim().isEmpty) return issues;
 
     final lower = html.toLowerCase();
-    final hasViewport = lower.contains('name="viewport"') || lower.contains("name='viewport'");
+    final hasViewport =
+        lower.contains('name="viewport"') || lower.contains("name='viewport'");
     final viewportBlock = _metaContent(lower, 'viewport');
 
     if (!hasViewport) {
-      issues.add(const UiViolation(
-          'viewport', 'Missing <meta name="viewport"> - the app will not fit the screen.'));
+      issues.add(const UiViolation('viewport',
+          'Missing <meta name="viewport"> - the app will not fit the screen.'));
     } else if (!viewportBlock.contains('viewport-fit=cover')) {
       issues.add(const UiViolation('viewport-fit',
           'The viewport meta needs viewport-fit=cover so the app can draw around notches.'));
     }
 
     if (hasViewport && !viewportBlock.contains('user-scalable=no')) {
-      issues.add(const UiViolation(
-          'user-scalable', 'Add user-scalable=no to the viewport - native apps do not pinch-zoom.'));
+      issues.add(const UiViolation('user-scalable',
+          'Add user-scalable=no to the viewport - native apps do not pinch-zoom.'));
     }
 
-    if (!lower.contains('name="theme-color"') && !lower.contains("name='theme-color'")) {
+    if (!lower.contains('name="theme-color"') &&
+        !lower.contains("name='theme-color'")) {
       issues.add(const UiViolation('theme-color',
           'Add <meta name="theme-color" content="#0B0B12"> so the system bars match the app.'));
     }
@@ -107,9 +109,12 @@ class UiAuditor {
     final body = _bodyBlock.firstMatch(html);
     if (body != null) {
       final inner = (body.group(1) ?? '')
-          .replaceAll(RegExp(r'<script\b[\s\S]*?</script>', caseSensitive: false), '')
+          .replaceAll(
+              RegExp(r'<script\b[\s\S]*?</script>', caseSensitive: false), '')
           .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '');
-      final text = inner.replaceAll(RegExp(r'<[^>]*>'), '').replaceAll(RegExp(r'\s+'), '');
+      final text = inner
+          .replaceAll(RegExp(r'<[^>]*>'), '')
+          .replaceAll(RegExp(r'\s+'), '');
       if (text.isEmpty && !_bodyVisibleMarkup.hasMatch(inner)) {
         issues.add(const UiViolation(
           'first-paint',
@@ -135,9 +140,21 @@ class UiAuditor {
   /// Globals `applix-ui.js` really exposes. Mirrored from the kit and enforced
   /// by `tools/check_ui_kit.py`, so this list cannot silently drift from it.
   static const kitApi = <String>{
-    'toast', 'showError', 'openSheet', 'closeAllSheets', 'hasOpenSheet',
-    'confirmDialog', 'mountTabs', 'mountBottomNav', 'mountSegmented',
-    'mountScreens', 'stagger', 'icon', 'mountIcons', 'sparkline', 'barChart',
+    'toast',
+    'showError',
+    'openSheet',
+    'closeAllSheets',
+    'hasOpenSheet',
+    'confirmDialog',
+    'mountTabs',
+    'mountBottomNav',
+    'mountSegmented',
+    'mountScreens',
+    'stagger',
+    'icon',
+    'mountIcons',
+    'sparkline',
+    'barChart',
     'donut',
   };
 
@@ -161,7 +178,8 @@ class UiAuditor {
     ).hasMatch(html);
 
     final called = <String>{};
-    for (final match in RegExp(r'(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\(').allMatches(html)) {
+    for (final match
+        in RegExp(r'(?:^|[^\w.$])([A-Za-z_$][\w$]*)\s*\(').allMatches(html)) {
       final name = match.group(1);
       if (name != null) called.add(name);
     }
@@ -280,24 +298,48 @@ class UiAuditor {
   }
 
   /// The instruction block used for the automatic polish pass.
-  static String buildPolishMessage(List<UiViolation> issues) {
+  static String buildPolishMessage(List<UiViolation> issues,
+      {String? request, List<String> requirements = const []}) {
     final buffer = StringBuffer();
-    buffer.writeln('The app you produced does not look like a native Android app yet.');
-    buffer.writeln('Fix exactly these problems, keep every feature and every bridge call working,');
+    buffer.writeln(
+        'The app you produced does not look like a native Android app yet.');
+    buffer.writeln(
+        'Fix exactly these problems, keep every feature and every bridge call working,');
     buffer.writeln('and return the complete updated HTML file:');
     buffer.writeln();
     buffer.write(formatIssues(issues));
     buffer.writeln();
-    buffer.writeln('While you are in the file, make sure it follows the professional app');
-    buffer.writeln('structure, without removing anything that already works:');
-    buffer.writeln('- one container with <section class="ax-screen" data-screen="id">');
-    buffer.writeln('  screens switched by mountScreens(), not by ad-hoc booleans');
-    buffer.writeln('- a dashboard first screen with totals (.ax-num) and a real chart');
-    buffer.writeln('- a record list (.ax-list/.ax-row) with an .ax-empty state');
-    buffer.writeln('- a create form in openSheet() that validates and calls showError()');
-    buffer.writeln('- iappyx.save() on every mutation and iappyx.load() on start');
-    buffer.writeln('- search or filters when the list can exceed five rows');
-    buffer.writeln('- a settings screen with a dark/light switch');
+    buffer.writeln(
+        'This is a presentation pass. Do not change what the app does:');
+    buffer.writeln(
+        '- keep every screen, control, field and flow that already works');
+    buffer.writeln('- do not add a feature the user did not ask for');
+    buffer.writeln(
+        '- do not replace the requested layout with a generic dashboard');
+    buffer.writeln();
+    buffer.writeln('Apply these only where the app already has that content:');
+    buffer.writeln(
+        '- screens: switch them with mountScreens() over <section class="ax-screen">,');
+    buffer.writeln('  never with ad-hoc booleans');
+    buffer.writeln('- a list gets an .ax-empty state for zero rows');
+    buffer.writeln(
+        '- a create/edit form opens in openSheet() and reports invalid input with showError()');
+    buffer.writeln(
+        '- data the app collects is saved with iappyx.save() and restored on start');
+    buffer.writeln(
+        '- numbers get .ax-num; a chart appears only where the app shows values over time');
+    if (requirements.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln('The original request must still be satisfied in full:');
+      for (final requirement in requirements) {
+        buffer.writeln('- $requirement');
+      }
+    }
+    if (request != null && request.trim().isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln('Original request (verbatim, authoritative):');
+      buffer.writeln(request.trim());
+    }
     return buffer.toString();
   }
 }
