@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
-## [0.9.21] - 2026-12-11
+## [0.9.22] - 2026-12-11
 
 Generation could fail *after* producing a perfectly good app, and the builder
 screen showed a developer console instead of a builder. Both are fixed, and the
@@ -104,6 +104,13 @@ keeps the partial output and offers **Recover partial** instead of discarding it
 - `test/generation_log_panel_test.dart` and
   `test/generation_pipeline_fidelity_test.dart`: the panel is collapsed by
   default, new events do not expand it, and the prompt keeps the user's words.
+
+### 0.9.21 was never published
+
+The `v0.9.21` tag pointed at a commit whose audit log referenced
+`FunctionalityIssue.rule` instead of `.code`, which does not compile. The release
+run was cancelled before it produced an APK, so no 0.9.21 build exists. The tag is
+kept for history; 0.9.22 is the first published build with these changes.
 
 ## [0.9.20] - 2026-12-04
 

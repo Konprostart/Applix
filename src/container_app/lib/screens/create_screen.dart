@@ -1305,7 +1305,7 @@ class CreateScreenState extends State<CreateScreen> {
     }
     _addGenLog(
         'functionality: ${issues.length} blocking finding(s): '
-        '${issues.map((i) => i.rule).toSet().join(', ')}',
+        '${issues.map((i) => i.code).toSet().join(', ')}',
         level: GenerationLogLevel.warning);
     if (!mounted || genId != _genId) return html;
     final provider = _activeProvider;
