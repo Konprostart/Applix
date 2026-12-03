@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
-## [0.9.23] - 2026-12-11
+## [0.9.24] - 2026-12-11
 
 Generation could fail *after* producing a perfectly good app, and the builder
 screen showed a developer console instead of a builder. Both are fixed, and the
@@ -82,9 +82,11 @@ keeps the partial output and offers **Recover partial** instead of discarding it
   prompt no longer caps the app at 1-5 screens and no longer demands a chart from
   every app; the plan is an expansion of the request.
 - `system_prompt.md` told the model to *"keep the reference's shape and replace
-  the domain"* and to use a multi-file project whenever there is more than one
-  screen (contradicting its own "deliberate, not automatic" rule). Both fixed:
-  the reference teaches techniques, and splitting follows the code.
+  the domain"*, called the `APP PLAN` block a *binding spec*, and required a
+  multi-file project whenever there is more than one screen (contradicting its own
+  "deliberate, not automatic" rule). All three fixed: the reference teaches
+  techniques, the plan is a derived expansion that never outranks the request, and
+  splitting follows the code.
 - `FunctionalityAudit.buildRepairMessage` and `UiAuditor.buildPolishMessage` no
   longer force a dashboard, a chart, CRUD and a settings screen onto every app,
   and both now receive the original request. They previously rewrote apps from a
@@ -111,7 +113,8 @@ Two CI compile errors were caught before any APK was produced, so neither tag
 released anything. 0.9.21 referenced `FunctionalityIssue.rule` instead of
 `.code`; 0.9.22 dropped `AiService.contentFromMessage` while the provider calls
 were being rewritten (the analyzer and `flutter test` both failed). The tags are
-kept for history; 0.9.23 is the first build with these changes.
+kept for history; 0.9.23 published fine but still carried the "binding spec"
+wording in the system prompt, which 0.9.24 removes.
 
 ## [0.9.20] - 2026-12-04
 

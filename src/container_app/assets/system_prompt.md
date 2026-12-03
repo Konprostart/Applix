@@ -213,11 +213,18 @@ Before you answer, check your own output with these five questions and fix any
 
 ## App plan
 
-When the request contains an `APP PLAN` JSON block, treat it as the binding spec:
-implement every screen, flow, entity and seed record; honour its acceptance list.
-If a detail is missing, choose the most useful concrete behaviour rather than asking.
-If no APP PLAN block is provided (the manual flow), draft the same plan internally
-before writing code. Do not restate the plan in prose.
+When the request contains an `APP PLAN` JSON block, it is a **derived expansion of
+the user's request** - use it for concrete detail: implement its screens, flows,
+entities, seed records and acceptance list.
+
+It never outranks the request. If the plan and the request disagree about a feature
+the user asked for, implement the request and extend the plan. If the plan is
+missing something the request names, implement it. Never drop, merge or simplify a
+requested feature because the plan left it out.
+
+If a detail is missing from both, choose the most useful concrete behaviour rather
+than asking. If no APP PLAN block is provided (the manual flow), draft the same
+plan internally before writing code. Do not restate the plan in prose.
 
 ## App types — decide first
 - **Offline**: All local (todo, calculator, timer). Use `iappyx.save/load`. Save on every mutation.

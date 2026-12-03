@@ -214,6 +214,14 @@ if "Apply every technical requirement from the instructions above" in prompt_bui
 if "binding spec" in app_plan:
     errors.append("app_plan.dart calls the plan binding again, so it can override "
                   "the user's request")
+# The system prompt used to repeat the same override, independently of the plan
+# block, so both had to be fixed.
+if "binding spec" in prompt or "binding spec" in spec:
+    errors.append("the system prompt still calls the APP PLAN a binding spec, so a "
+                  "narrowed plan can override the user's request")
+if "Do not copy its shape as a" not in prompt:
+    errors.append("system_prompt.md no longer tells the model not to replace the "
+                  "user's app with the reference template")
 if "1-5 screens" in planner:
     errors.append("planner_prompt.md caps the plan at five screens again")
 
