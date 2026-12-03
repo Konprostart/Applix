@@ -41,6 +41,27 @@ class AiService {
   /// Reads `usage` counters into one short diagnostic string.
   static String? usageFrom(Object? data) => ProviderLimits.usageFrom(data);
 
+  /// Message content from the OpenAI/OpenRouter shape. Some servers return a
+  /// list of content parts instead of a plain string.
+  static String contentFromMessage(Object? message) {
+    if (message is! Map) return '';
+    final content = message['content'];
+    if (content is String) return content.trim();
+    if (content is List) {
+      final parts = <String>[];
+      for (final part in content) {
+        if (part is String) {
+          parts.add(part);
+        } else if (part is Map) {
+          final text = part['text'];
+          if (text is String && text.trim().isNotEmpty) parts.add(text.trim());
+        }
+      }
+      return parts.join('\n').trim();
+    }
+    return '';
+  }
+
   /// Generate a response from the AI provider.
   /// Returns the assistant's message content.
   static Future<String> generate({

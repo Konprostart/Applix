@@ -158,7 +158,7 @@ class GenerationEngine {
         systemPrompt: systemPrompt,
         messages: messages,
       );
-    } catch (error, stack) {
+    } catch (error) {
       final failure = classifyError(error);
       diagnostic('provider call 1 failed (${failure.name}): $error');
       return GenerationResult(
