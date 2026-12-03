@@ -31,8 +31,10 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import '../models/ai_provider.dart';
-import '../services/ai_response.dart';
 import '../services/ai_service.dart';
+import '../services/app_project.dart';
+import '../services/generation_engine.dart';
+import '../services/project_repair.dart';
 import '../services/prompt_builder.dart';
 import '../services/preview_server.dart';
 import '../services/script_sanitizer.dart';
@@ -45,15 +47,27 @@ import '../services/functionality_audit.dart';
 
 class PreviewScreen extends StatefulWidget {
   final String htmlContent;
+
   /// Extra project files (style.css, script.js, ...) that are inlined so the
   /// preview looks exactly like the installed app.
   final Map<String, String> projectFiles;
+
   /// Called when the AI fixed the code, so the editor can be updated.
   final void Function(String html)? onHtmlFixed;
+
+  /// Called when the AI fixed a **project**, so the editor and the build input
+  /// receive the repaired file set as well as the entry document.
+  final void Function(String html, Map<String, String> files)? onProjectFixed;
+
+  /// The user's original request. Sent with a repair so the model cannot
+  /// "simplify" the app into something that no longer matches the request.
+  final String originalRequest;
   final List<String> initialWarnings;
+
   /// Loads the app only to verify that it boots, then closes and returns a
   /// [RuntimeReport] to the caller. No preview UI is shown.
   final bool verifyOnly;
+
   /// Renders only the WebView, without the preview chrome. Used by the Create
   /// result screen, where Preview is a tab with its own fixed action bar.
   final bool embedded;
@@ -62,6 +76,8 @@ class PreviewScreen extends StatefulWidget {
     required this.htmlContent,
     this.projectFiles = const {},
     this.onHtmlFixed,
+    this.onProjectFixed,
+    this.originalRequest = '',
     this.initialWarnings = const [],
     this.verifyOnly = false,
     this.embedded = false,
@@ -82,10 +98,37 @@ class _PreviewScreenState extends State<PreviewScreen> {
   bool _consoleExpanded = true;
   bool _bannerVisible = true;
   bool _fixing = false;
+
+  /// The document and files a successful repair replaced; `null` until then, so
+  /// every reload shows the repaired app instead of the broken original.
+  String? _fixedHtml;
+  Map<String, String> _fixedFiles = const {};
+
   Timer? _verifyTimer;
   int _verifyAttempts = 0;
   bool _verifyFinished = false;
   static const _channel = MethodChannel('com.konprostart.applix/generator');
+
+  /// Console messages that mean the app itself cannot run. A `console.error`
+  /// from working code is not on this list.
+  static const _fatalMarkers = [
+    'SyntaxError',
+    'ReferenceError',
+    'TypeError',
+    'RangeError',
+    'is not defined',
+    'Cannot read',
+    'Failed to load module',
+    'Importing a module script failed',
+    'Script error',
+  ];
+
+  String get _currentHtml => _fixedHtml ?? widget.htmlContent;
+
+  /// The entry document plus every project file, with any repaired version
+  /// taking precedence over the original.
+  Map<String, String> get _currentFiles =>
+      {...widget.projectFiles, ..._fixedFiles};
 
   // ── Console capture (injected before app code) ──
   static const _consoleCapture = '''
@@ -711,8 +754,10 @@ class _PreviewScreenState extends State<PreviewScreen> {
     }
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..addJavaScriptChannel('ConsoleChannel', onMessageReceived: _onConsoleMessage)
-      ..addJavaScriptChannel('BridgeChannel', onMessageReceived: _onBridgeMessage)
+      ..addJavaScriptChannel('ConsoleChannel',
+          onMessageReceived: _onConsoleMessage)
+      ..addJavaScriptChannel('BridgeChannel',
+          onMessageReceived: _onBridgeMessage)
       ..setNavigationDelegate(NavigationDelegate(
         onPageFinished: (_) async {
           _readyTimer?.cancel();
@@ -783,7 +828,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
     // and a classic <script src> pointing at it would die on its `export`.
     final served = ScriptSanitizer.normalize(
       await _injectScripts(html),
-      {...kitFiles, ...widget.projectFiles},
+      {...kitFiles, ..._currentFiles},
     );
     final injected = served.html;
     try {
@@ -795,7 +840,8 @@ class _PreviewScreenState extends State<PreviewScreen> {
       _readyTimer?.cancel();
       _readyTimer = Timer(const Duration(seconds: 8), () {
         if (mounted && !_pageReady) {
-          setState(() => _mainFrameError ??= 'The preview did not finish loading.');
+          setState(
+              () => _mainFrameError ??= 'The preview did not finish loading.');
         }
       });
       await _controller.loadRequest(server.uri);
@@ -816,7 +862,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
     try {
       final raw = await _controller.runJavaScriptReturningResult(
         'window.__applixRuntime && window.__applixRuntime.ready'
-            ' ? JSON.stringify(window.__applixRuntime) : ""',
+        ' ? JSON.stringify(window.__applixRuntime) : ""',
       );
       report = RuntimeReport.parse(raw);
     } catch (_) {}
@@ -843,28 +889,39 @@ class _PreviewScreenState extends State<PreviewScreen> {
 
   /// The HTML as the app will really be built: the project files inlined and
   /// the design system applied.
-  Future<String> _prepareHtml([String? html]) async {
-    final source = html ?? widget.htmlContent;
-    final normalized = ScriptSanitizer.normalize(source, widget.projectFiles);
-    final withFiles = ProjectStore.inlineProjectFiles(normalized.html, normalized.files);
+  ///
+  /// [files] overrides the project files, so a **candidate** repair is prepared
+  /// with its own files instead of the ones still on screen.
+  Future<String> _prepareHtml(
+      [String? html, Map<String, String>? files]) async {
+    final source = html ?? _currentHtml;
+    final merged = {..._currentFiles, ...?files};
+    final normalized = ScriptSanitizer.normalize(source, merged);
+    final withFiles =
+        ProjectStore.inlineProjectFiles(normalized.html, normalized.files);
     return UiKit.applyTo(DevTextSanitizer.removeDevText(withFiles));
   }
 
   /// The first JavaScript error in the console (a syntax error breaks the app).
   String? get _jsError {
-    const fatal = [
-      'SyntaxError', 'ReferenceError', 'TypeError', 'RangeError',
-      'is not defined', 'Cannot read', 'Failed to load module',
-      'Importing a module script failed', 'Script error', '[Boot]',
-    ];
     for (final line in _console) {
       if (line.type != 'error') continue;
-      if (fatal.any(line.message.contains)) return line.message;
+      if (_fatalMarkers.any(line.message.contains)) return line.message;
     }
     return null;
   }
 
   /// Asks the AI to fix the broken JavaScript of the current app.
+  ///
+  /// The model is sent the **whole project** - entry document plus every
+  /// project file with its filename - because for a multi-file app the broken
+  /// JavaScript is in `js/app.js`, and the old version sent only
+  /// `widget.htmlContent`. It was asked to fix a file it could not see.
+  ///
+  /// The answer goes through the same continuation engine as generation, so a
+  /// cut-off repair is completed or rejected instead of being applied. A
+  /// candidate repair is checked by [RepairValidator] before anything replaces
+  /// the running app, and only a repair that survives both is applied.
   Future<void> _fixWithAi() async {
     final error = _jsError;
     if (error == null || _fixing) return;
@@ -877,39 +934,100 @@ class _PreviewScreenState extends State<PreviewScreen> {
       ));
       return;
     }
+    final project = _snapshotProject();
     setState(() => _fixing = true);
     try {
       final systemPrompt = await PromptBuilder.getSystemPrompt();
-      final response = await AiService.generate(
+      final message = ProjectRepair.buildMessage(
+        entryName: 'index.html',
+        files: project,
+        error: error,
+        request: widget.originalRequest,
+      );
+      final result = await GenerationEngine.generateDocument(
         provider: provider,
         systemPrompt: systemPrompt,
-        messages: [
-          ChatMessage(
-            role: 'user',
-            content: 'The JavaScript of this app has a syntax error:\n\n$error\n\n'
-                'Here is the current code:\n```html\n${widget.htmlContent}\n```\n\n'
-                'Return the complete fixed HTML file. Fix only the syntax error, keep '
-                'everything else exactly as it is.',
-          ),
-        ],
+        messages: [ChatMessage(role: 'user', content: message)],
+        call: AiService.generateReply,
       );
-      final fixed = AiResponse.extractAppHtml(response);
-      if (fixed.isEmpty) {
-        messenger.showSnackBar(const SnackBar(
-          content: Text('The AI did not return a valid HTML file.'),
-          backgroundColor: Color(0xFF1A1A2E),
+      if (!mounted) return;
+
+      if (!result.complete) {
+        setState(() => _fixing = false);
+        messenger.showSnackBar(SnackBar(
+          content: Text('The repair did not finish. '
+              '${result.failureLabel} The app was not changed.'),
+          backgroundColor: const Color(0xFF1A1A2E),
+          duration: const Duration(seconds: 6),
         ));
         return;
       }
-      if (!mounted) return;
+
+      final repaired = AppProject.parseModelOutput(result.text);
+      final repairedHtml = repaired.entryHtml;
+      final repairedFiles = Map<String, String>.from(repaired.files)
+        ..remove(repaired.entry);
+
+      final validation = RepairValidator.validate(
+        originalHtml: project['index.html'] ?? widget.htmlContent,
+        originalFiles: Map<String, String>.from(project)..remove('index.html'),
+        repairedHtml: repairedHtml,
+        repairedFiles: repairedFiles,
+        error: error,
+        entryName: 'index.html',
+      );
+      if (!validation.ok) {
+        setState(() => _fixing = false);
+        messenger.showSnackBar(SnackBar(
+          content: Text('The repair was not applied. ${validation.summary}'),
+          backgroundColor: const Color(0xFF2A1620),
+          duration: const Duration(seconds: 7),
+        ));
+        return;
+      }
+
+      // Normalize exactly like the packager, so what is validated is what runs.
+      final normalized = ScriptSanitizer.normalize(repairedHtml, repairedFiles);
+      final fixedHtml = normalized.html;
+      final fixedFiles = Map<String, String>.from(normalized.files);
+
       setState(() {
         _console.clear();
         _fixing = false;
       });
-      widget.onHtmlFixed?.call(fixed);
-      final prepared = await _prepareHtml(fixed);
+
+      // Run the candidate first, adopt it second. Claiming success before the
+      // repaired document has executed is how a broken repair was reported as
+      // a fix.
+      await _loadPrepared(await _prepareHtml(fixedHtml, fixedFiles));
       if (!mounted) return;
-      await _loadPrepared(prepared);
+      final remaining = await _waitForRuntimeError(error);
+      if (!mounted) return;
+
+      if (remaining != null) {
+        // Revert: a repair that still throws must not replace a working app.
+        await _loadPrepared(await _prepareHtml());
+        if (!mounted) return;
+        messenger.showSnackBar(SnackBar(
+          content: Text('The repair did not fix it, so the app was left as it '
+              'was. Still failing: $remaining'),
+          backgroundColor: const Color(0xFF2A1620),
+          duration: const Duration(seconds: 8),
+        ));
+        return;
+      }
+
+      setState(() {
+        _fixedHtml = fixedHtml;
+        _fixedFiles = fixedFiles;
+      });
+      widget.onProjectFixed?.call(fixedHtml, fixedFiles);
+      widget.onHtmlFixed?.call(fixedHtml);
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Repaired - the app runs again.'),
+        backgroundColor: Color(0xFF14321F),
+        duration: Duration(seconds: 4),
+      ));
     } catch (e) {
       if (mounted) setState(() => _fixing = false);
       messenger.showSnackBar(SnackBar(
@@ -919,18 +1037,49 @@ class _PreviewScreenState extends State<PreviewScreen> {
     }
   }
 
+  /// The project as it is right now: the entry document plus its files.
+  Map<String, String> _snapshotProject() => {
+        'index.html': _currentHtml,
+        for (final entry in _currentFiles.entries)
+          if (entry.key != 'index.html' && entry.key != 'app.json')
+            entry.key: entry.value,
+      };
+
+  /// Waits for the document that was just loaded to run.
+  ///
+  /// Returns the fatal error it still reports, or `null` when it started
+  /// cleanly. [previousError] is skipped defensively: the console is cleared
+  /// before the reload, so any error here belongs to the new document.
+  Future<String?> _waitForRuntimeError(String previousError) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (mounted && !_pageReady && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+    // Let the first scripts and the runtime guard settle.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (!mounted) return null;
+    for (final line in _console) {
+      if (line.type != 'error') continue;
+      if (line.message == previousError) continue;
+      if (_fatalMarkers.any(line.message.contains)) return line.message;
+    }
+    return _mainFrameError;
+  }
+
   void _onConsoleMessage(JavaScriptMessage msg) {
     if (!mounted) return;
     try {
       final data = jsonDecode(msg.message);
       setState(() {
         _console.add(_ConsoleLine(data['type'] ?? 'log', data['msg'] ?? ''));
-        if (_console.length > 200) _console.removeRange(0, _console.length - 200);
+        if (_console.length > 200)
+          _console.removeRange(0, _console.length - 200);
       });
     } catch (_) {
       setState(() {
         _console.add(_ConsoleLine('log', msg.message));
-        if (_console.length > 200) _console.removeRange(0, _console.length - 200);
+        if (_console.length > 200)
+          _console.removeRange(0, _console.length - 200);
       });
     }
   }
@@ -957,7 +1106,8 @@ class _PreviewScreenState extends State<PreviewScreen> {
           final text = args['text'] as String? ?? '';
           Clipboard.setData(ClipboardData(text: text));
           if (mounted) {
-            _controller.runJavaScript("window.iappyx._store=window.iappyx._store||{};window.iappyx._store['__clipboard']=${jsonEncode(text)};if(window._iappyxStoreRef)window._iappyxStoreRef['__clipboard']=${jsonEncode(text)};");
+            _controller.runJavaScript(
+                "window.iappyx._store=window.iappyx._store||{};window.iappyx._store['__clipboard']=${jsonEncode(text)};if(window._iappyxStoreRef)window._iappyxStoreRef['__clipboard']=${jsonEncode(text)};");
           }
         }
         break;
@@ -976,7 +1126,9 @@ class _PreviewScreenState extends State<PreviewScreen> {
           final title = args['title'] ?? '';
           final body = args['body'] ?? '';
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('$title: $body'), duration: const Duration(seconds: 2)),
+            SnackBar(
+                content: Text('$title: $body'),
+                duration: const Duration(seconds: 2)),
           );
         }
         break;
@@ -1088,7 +1240,8 @@ class _PreviewScreenState extends State<PreviewScreen> {
           : RuntimeProbe.bootstrap;
     }
     if (scripts.isEmpty) return html;
-    final head = RegExp(r'<head\b[^>]*>', caseSensitive: false).firstMatch(html);
+    final head =
+        RegExp(r'<head\b[^>]*>', caseSensitive: false).firstMatch(html);
     if (head != null) {
       return html.substring(0, head.end) + scripts + html.substring(head.end);
     }
@@ -1097,19 +1250,27 @@ class _PreviewScreenState extends State<PreviewScreen> {
 
   Color _colorForType(String type) {
     switch (type) {
-      case 'error': return const Color(0xFFFF6B6B);
-      case 'warn': return Colors.amber;
-      case 'info': return const Color(0xFF4FC3F7);
-      default: return Colors.white70;
+      case 'error':
+        return const Color(0xFFFF6B6B);
+      case 'warn':
+        return Colors.amber;
+      case 'info':
+        return const Color(0xFF4FC3F7);
+      default:
+        return Colors.white70;
     }
   }
 
   String _prefixForType(String type) {
     switch (type) {
-      case 'error': return '[ERR]';
-      case 'warn': return '[WRN]';
-      case 'info': return '[INF]';
-      default: return '[LOG]';
+      case 'error':
+        return '[ERR]';
+      case 'warn':
+        return '[WRN]';
+      case 'info':
+        return '[INF]';
+      default:
+        return '[LOG]';
     }
   }
 
@@ -1120,8 +1281,12 @@ class _PreviewScreenState extends State<PreviewScreen> {
     _server?.dispose();
     _server = null;
     // Stop any audio/TTS started during preview
-    try { _channel.invokeMethod('audioStop'); } catch (_) {}
-    try { _channel.invokeMethod('ttsStop'); } catch (_) {}
+    try {
+      _channel.invokeMethod('audioStop');
+    } catch (_) {}
+    try {
+      _channel.invokeMethod('ttsStop');
+    } catch (_) {}
     super.dispose();
   }
 
@@ -1137,15 +1302,18 @@ class _PreviewScreenState extends State<PreviewScreen> {
               padding: const EdgeInsets.all(24),
               alignment: Alignment.center,
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.warning_amber_rounded, size: 32, color: Color(0xFFFFB74D)),
+                const Icon(Icons.warning_amber_rounded,
+                    size: 32, color: Color(0xFFFFB74D)),
                 const SizedBox(height: 12),
                 const Text('Preview could not load this content.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    style:
+                        TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
                 Text(_mainFrameError!,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                    style:
+                        const TextStyle(fontSize: 11, color: Colors.white54)),
                 const SizedBox(height: 12),
                 TextButton.icon(
                   key: const Key('preview-retry-key'),
@@ -1160,29 +1328,66 @@ class _PreviewScreenState extends State<PreviewScreen> {
           const Positioned.fill(
             child: ColoredBox(
               color: Color(0xFF101019),
-              child: Center(child: CircularProgressIndicator(strokeWidth: 3, color: Color(0xFF6C8CFF))),
+              child: Center(
+                  child: CircularProgressIndicator(
+                      strokeWidth: 3, color: Color(0xFF6C8CFF))),
             ),
           ),
         if (_jsError != null)
           Positioned(
-            left: 8, right: 8, bottom: 8,
+            left: 8,
+            right: 8,
+            bottom: 8,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
               decoration: BoxDecoration(
                 color: const Color(0xE62A1620),
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: const Color(0xFFFF6B6B)),
               ),
-              child: Row(children: [
-                const Icon(Icons.error_outline, size: 14, color: Color(0xFFFF6B6B)),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(_jsError!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 10, color: Colors.white70)),
-                ),
-              ]),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    const Icon(Icons.error_outline,
+                        size: 14, color: Color(0xFFFF6B6B)),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(_jsError!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 10, color: Colors.white70)),
+                    ),
+                  ]),
+                  // The embedded result used to show this banner with no way
+                  // to act on it: the repair button existed only in the
+                  // full-screen preview. A broken app needs the same fix here.
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      key: const Key('preview-fix-ai-key'),
+                      onPressed: _fixing ? null : _fixWithAi,
+                      icon: _fixing
+                          ? const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.auto_fix_high, size: 14),
+                      label: Text(_fixing ? 'Fixing...' : 'Fix with AI',
+                          style: const TextStyle(fontSize: 11)),
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF4FC3F7),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
       ]);
@@ -1200,7 +1405,8 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   SizedBox(
                     width: 28,
                     height: 28,
-                    child: CircularProgressIndicator(strokeWidth: 3, color: Color(0xFF4FC3F7)),
+                    child: CircularProgressIndicator(
+                        strokeWidth: 3, color: Color(0xFF4FC3F7)),
                   ),
                   SizedBox(height: 16),
                   Text('Checking the app starts...',
@@ -1227,15 +1433,26 @@ class _PreviewScreenState extends State<PreviewScreen> {
           ),
           Stack(children: [
             IconButton(
-              icon: Icon(_consoleExpanded ? Icons.expand_less : Icons.expand_more, size: 20,
-                color: _consoleExpanded ? const Color(0xFF4FC3F7) : Colors.white54),
-              onPressed: () => setState(() => _consoleExpanded = !_consoleExpanded),
+              icon: Icon(
+                  _consoleExpanded ? Icons.expand_less : Icons.expand_more,
+                  size: 20,
+                  color: _consoleExpanded
+                      ? const Color(0xFF4FC3F7)
+                      : Colors.white54),
+              onPressed: () =>
+                  setState(() => _consoleExpanded = !_consoleExpanded),
             ),
             if (!_consoleExpanded && _console.any((l) => l.type == 'error'))
-              Positioned(right: 8, top: 8, child: Container(
-                width: 8, height: 8,
-                decoration: BoxDecoration(color: const Color(0xFFFF6B6B), borderRadius: BorderRadius.circular(4)),
-              )),
+              Positioned(
+                  right: 8,
+                  top: 8,
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                        color: const Color(0xFFFF6B6B),
+                        borderRadius: BorderRadius.circular(4)),
+                  )),
           ]),
         ],
       ),
@@ -1247,10 +1464,12 @@ class _PreviewScreenState extends State<PreviewScreen> {
               onTap: () => setState(() => _bannerVisible = false),
               child: Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 color: const Color(0xFF1A1A2E),
                 child: const Row(children: [
-                  Expanded(child: Text(
+                  Expanded(
+                      child: Text(
                     'Preview mode — bridges simulated. Camera, location, contacts, NFC require a built APK.',
                     style: TextStyle(fontSize: 11, color: Colors.white38),
                   )),
@@ -1277,35 +1496,53 @@ class _PreviewScreenState extends State<PreviewScreen> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: const Color(0xFFFF6B6B)),
                     ),
-                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Row(children: [
-                        Icon(Icons.error_outline, size: 16, color: Color(0xFFFF6B6B)),
-                        SizedBox(width: 8),
-                        Text('The JavaScript of this app is broken',
-                            style: TextStyle(fontSize: 13, color: Colors.white, fontWeight: FontWeight.w600)),
-                      ]),
-                      const SizedBox(height: 6),
-                      Text(_jsError!,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.white54)),
-                      const SizedBox(height: 10),
-                      Row(children: [
-                        Expanded(child: ElevatedButton.icon(
-                          onPressed: _fixing ? null : _fixWithAi,
-                          icon: _fixing
-                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                              : const Icon(Icons.auto_fix_high, size: 16),
-                          label: Text(_fixing ? 'Fixing...' : 'Fix with AI'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF4FC3F7),
-                            foregroundColor: const Color(0xFF06121C),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                        )),
-                      ]),
-                    ]),
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(children: [
+                            Icon(Icons.error_outline,
+                                size: 16, color: Color(0xFFFF6B6B)),
+                            SizedBox(width: 8),
+                            Text('The JavaScript of this app is broken',
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600)),
+                          ]),
+                          const SizedBox(height: 6),
+                          Text(_jsError!,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 11,
+                                  fontFamily: 'monospace',
+                                  color: Colors.white54)),
+                          const SizedBox(height: 10),
+                          Row(children: [
+                            Expanded(
+                                child: ElevatedButton.icon(
+                              onPressed: _fixing ? null : _fixWithAi,
+                              icon: _fixing
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2, color: Colors.white))
+                                  : const Icon(Icons.auto_fix_high, size: 16),
+                              label:
+                                  Text(_fixing ? 'Fixing...' : 'Fix with AI'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF4FC3F7),
+                                foregroundColor: const Color(0xFF06121C),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                            )),
+                          ]),
+                        ]),
                   ),
                 ),
             ]),
@@ -1329,22 +1566,37 @@ class _PreviewScreenState extends State<PreviewScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text('Console (${_console.length})',
-                              style: const TextStyle(fontSize: 12, color: Colors.white38)),
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.white38)),
                           Row(mainAxisSize: MainAxisSize.min, children: [
-                            if (_console.isNotEmpty) GestureDetector(
-                              onTap: () {
-                                final text = _console.where((l) => !l.message.startsWith('[Preview]')).map((l) => '${_prefixForType(l.type)} ${l.message}').join('\n');
-                                Clipboard.setData(ClipboardData(text: text));
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('Console copied to clipboard'), duration: Duration(seconds: 1)),
-                                );
-                              },
-                              child: const Text('Copy', style: TextStyle(fontSize: 12, color: Color(0xFF4FC3F7))),
-                            ),
+                            if (_console.isNotEmpty)
+                              GestureDetector(
+                                onTap: () {
+                                  final text = _console
+                                      .where((l) =>
+                                          !l.message.startsWith('[Preview]'))
+                                      .map((l) =>
+                                          '${_prefixForType(l.type)} ${l.message}')
+                                      .join('\n');
+                                  Clipboard.setData(ClipboardData(text: text));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content:
+                                            Text('Console copied to clipboard'),
+                                        duration: Duration(seconds: 1)),
+                                  );
+                                },
+                                child: const Text('Copy',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF4FC3F7))),
+                              ),
                             if (_console.isNotEmpty) const SizedBox(width: 16),
                             GestureDetector(
                               onTap: () => setState(() => _console.clear()),
-                              child: const Text('Clear', style: TextStyle(fontSize: 12, color: Colors.white38)),
+                              child: const Text('Clear',
+                                  style: TextStyle(
+                                      fontSize: 12, color: Colors.white38)),
                             ),
                           ]),
                         ],
@@ -1355,7 +1607,8 @@ class _PreviewScreenState extends State<PreviewScreen> {
                       child: _console.isEmpty
                           ? const Center(
                               child: Text('No console output yet.',
-                                  style: TextStyle(fontSize: 12, color: Colors.white24)),
+                                  style: TextStyle(
+                                      fontSize: 12, color: Colors.white24)),
                             )
                           : ListView.builder(
                               padding: const EdgeInsets.all(8),

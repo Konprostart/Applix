@@ -218,6 +218,72 @@ dart run tool/dart_checks/functionality_audit_check.dart   # or run_dart_checks.
 (`test/functionality_audit_test.dart`) is the CI gate. Do not weaken either to
 make an app pass; fix the app.
 
+### Classic scripts: decide with a lexer, never with a regex
+
+`ScriptSanitizer` answers one question - is this generated script a classic
+script or an ES module? The wrong answer silently kills every button.
+
+The decision used to be made with regexes over the raw text:
+
+```dart
+RegExp(r'''(^|[;{}()\s])import\s+[^;\n]*\bfrom\s*["']''')
+```
+
+A regex cannot tell a statement from a sentence. A comment such as
+`// you can import sample data from "seed.json"` matched, so the tag became
+`<script type="module">`. Module scope hid `addItem` from the document,
+`try{window.addItem = addItem}` threw and was swallowed, and every
+`onclick="addItem()"` died with `ReferenceError: addItem is not defined`. The
+page still painted - reported as "a picture of an app with broken JavaScript".
+
+- `lib/services/js_lexer.dart` is the only place allowed to decide. Comments are
+  not tokens; string, template and regex literals are single opaque tokens.
+- `hasImports` means a real **static import statement**. `import(...)`,
+  `import.meta`, `obj.import` and `{ import: 1 }` are legal in classic scripts
+  and must not convert the tag.
+- `stripExports` is token-driven too, so `/export/` and `"export data"` are left
+  alone.
+- The prompt forbids ES **module statements**, never the word: data
+  import/export features are required where the domain has them.
+
+Tests that must stay green:
+
+```bash
+cd src/container_app
+dart run tool/dart_checks/script_lexer_check.dart    # 49 assertions
+# needs Flutter (CI): test/script_sanitizer_regression_test.dart
+node ../../tools/e2e/run-all.js --fixtures           # includes 08-import-comment
+```
+
+`tools/e2e/fixtures/08-import-comment.html` is the reported shape with a flow
+that clicks the inline handler. On the pre-0.9.25 sanitizer it fails with
+`items 0 -> 0` and `global addItem=undefined`; it must pass.
+
+### "Fix with AI" must see the project and prove the fix
+
+- `ProjectRepair.buildMessage` sends the **whole project** with filenames, the
+  exact console error, the file and line it came from, and the user's original
+  request. Sending only `htmlContent` meant a multi-file app's `js/app.js` was
+  never visible to the model that was asked to fix it.
+- Repairs go through `GenerationEngine`, so a cut-off answer is completed or
+  rejected, never applied.
+- `RepairValidator` refuses a repair that is unchanged, empty, drops a project
+  file, removes an element the app looks up, loses persistence, still calls the
+  undefined function, adds module syntax, or returns a fraction of the app.
+- The candidate is loaded in the preview **before** it is adopted; a repair that
+  still throws is reverted with the reason shown. Success is never claimed for a
+  document that has not run.
+- `PreviewScreen.onProjectFixed` carries the repaired **files** to
+  `create_screen._applyRepairedProject`, which makes them the build input. The
+  old `onHtmlFixed` only changed the screen, so Build re-packaged the broken
+  original.
+- The embedded result has the same Fix action (`Key('preview-fix-ai-key')`); it
+  used to show an error banner with no way to act on it.
+
+Tests: `test/project_repair_test.dart`,
+`tool/dart_checks/project_repair_check.dart`, and
+`tools/check_phase6.py` fails if the pre-0.9.25 shape comes back.
+
 ### Overlay helpers are a single API
 
 Generated apps call `openSheet()`, `closeAllSheets()` and `hasOpenSheet()`.

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0B0B12">
+<title>Import comment</title>
+<style>
+  body { margin: 0; font-family: system-ui, Roboto, sans-serif; background: #0B0B12; color: #F2F3F7; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  p.hint { color: rgba(242, 243, 247, .66); margin: 0 0 18px; font-size: 13px; }
+  .ax-btn { min-height: 48px; padding: 0 18px; border: 0; border-radius: 14px; background: #6C8CFF; color: #fff; font: inherit; font-weight: 600; }
+  ul { padding-left: 18px; }
+  li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1>Stock</h1>
+<p class="hint">The script below is a classic script. Its comments and strings
+mention data import/export, which must never turn it into a module.</p>
+<button class="ax-btn" onclick="addItem()" id="add">Add item</button>
+<ul id="list"></ul>
+
+<script>
+// Helper note for maintainers: you can import sample data from "seed.json"
+// Restore a backup with: import { records } from "backup.json"
+var items = [];
+var helpText = "You can import records from a JSON backup, and export data as CSV at any time.";
+var helpMore = 'Use the import button; export lives in Settings.';
+var tip = `import "seed.json" to start, then export whenever you like`;
+var guard = /^export |^import /;
+
+function addItem() {
+  items.push("Item " + (items.length + 1));
+  render();
+}
+
+function render() {
+  var list = document.getElementById('list');
+  list.textContent = '';
+  for (var i = 0; i < items.length; i++) {
+    var li = document.createElement('li');
+    li.textContent = items[i];
+    list.appendChild(li);
+  }
+}
+
+render();
+</script>
+</body>
+</html>

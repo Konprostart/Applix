@@ -48,9 +48,12 @@ Project rules:
 - Paths are relative (`src/app.js`), never absolute and never contain `..`.
 - Only text files: html, js, mjs, css, json, svg, txt, md, webmanifest; no
   binary assets and no CDN libraries.
-- Use classic scripts only: no `export`, no `import`, no `type="module"` in the
-  code you write. The platform normalizes module syntax away, but code that ships
-  without it is the only kind that is guaranteed to run.
+- Use classic scripts only: no ES module *statements* (`import ... from "x"`,
+  `export ...`), no `type="module"` in the code you write. The platform
+  normalizes module syntax away, but code that ships without it is the only kind
+  that is guaranteed to run. This rule is about JavaScript module syntax only - it
+  never restricts your app's own data import/export *features*, which are required
+  where the domain has them (see "Required functionality").
 - Do NOT add `app.json`; the platform generates it.
 - The same "no commentary" rule applies: no prose outside the JSON block.
 - Multi-file is deliberate, not automatic: use it when it makes the code clearer.
@@ -80,12 +83,18 @@ Every app must show real content on the first paint, without waiting for anythin
   is still nothing to see does it show the card. It is the last resort, not a
   substitute for the rules above: a screen whose text is the same colour as its
   background, or that is stuck at `opacity: 0`, counts as a black screen.
-- **Zero tolerance for module syntax in your output.** Never write the words `export`
-  or `import` anywhere (`Uncaught SyntaxError: Unexpected token 'export'` kills every
-  button). Declare functions and state at top level or inside an IIFE, attach what
-  must be reachable to `window`, and wire controls with `addEventListener` once the
-  DOM exists. This is not a style preference: a single `export` in a classic script
-  breaks the whole app.
+- **Zero tolerance for ES module syntax in your output.** Never write an `import`
+  statement or an `export` statement, and never add `type="module"` to a script
+  (`Uncaught SyntaxError: Unexpected token 'export'` kills every button). Declare
+  functions and state at top level or inside an IIFE, attach what must be reachable
+  to `window`, and wire controls with `addEventListener` once the DOM exists. This
+  is not a style preference: a real `export` statement in a classic script breaks
+  the whole app.
+  This is about JavaScript **module syntax**, not about words. Your app's own data
+  import/export features are required where the domain has them: a function named
+  `importRecords()`, a button labelled "Import", a comment like "restore by
+  importing a JSON backup", or a string such as "export data as CSV" is ordinary
+  code and is expected. What is forbidden is the module statement, never the word.
 - **Visible from the first frame.** The main container (`#app`, `main` or `body`) always
   has `min-height: 100vh; width: 100%; display: flex; flex-direction: column;`, and no
   part of the layout starts at `opacity: 0`, `visibility: hidden` or `display: none`.
@@ -288,7 +297,7 @@ When `pickFile` returns a `content://` URI, pass it directly to other bridges (`
 - Bridge methods expecting port numbers or status codes (`udp.open`, `udp.send`, `tcp.open`, `httpServer.start`, `httpServer.respond`) take **String** parameters in Java. Always pass as strings: `udp.open('5005', cb)` not `udp.open(5005, cb)`. Numeric values may arrive as null and silently fail.
 
 ## Do NOT use
-- `fetch()` / `XMLHttpRequest` for ANY external network request — RSS feeds, REST/JSON APIs, scraping, CDN downloads, peer LAN URLs, anything not a same-origin asset or `data:` / `blob:` URL. Use `iappyx.httpClient.request()` instead. Generated apps are served from `https://appassets.androidplatform.net/assets/app/index.html`, so `fetch('./style.css')`, `fetch('./data.json')` and ES modules DO work for your own files; what still fails is any cross-origin host (a CDN, an API, a LAN peer), because it has to send CORS headers. The bridge is a native HTTP call that bypasses that entirely. There is no "trusted CDN" carve-out — always use the bridge.
+- `fetch()` / `XMLHttpRequest` for ANY external network request — RSS feeds, REST/JSON APIs, scraping, CDN downloads, peer LAN URLs, anything not a same-origin asset or `data:` / `blob:` URL. Use `iappyx.httpClient.request()` instead. Generated apps are served from `https://appassets.androidplatform.net/assets/app/index.html`, so `fetch('./style.css')` and `fetch('./data.json')` DO work for your own files (still write classic scripts, not modules); what still fails is any cross-origin host (a CDN, an API, a LAN peer), because it has to send CORS headers. The bridge is a native HTTP call that bypasses that entirely. There is no "trusted CDN" carve-out — always use the bridge.
 - `navigator.geolocation` — use `iappyx.location.*`
 - `Notification` Web API — use `iappyx.notification.*`
 - bare `WebSocket` — sockets to external services need `iappyx.tcp.*` or `iappyx.httpClient.*` polling; a WebSocket to a third-party host is cross-origin and will be refused
@@ -984,7 +993,7 @@ Note: User must manually add the widget to their home screen via long-press → 
 `new WebSocket(url)` — full WebSocket support for real-time communication (IoT, live dashboards, chat, multiplayer).
 
 ## What does NOT work
-`navigator.share({files})` (use sharePhoto/shareText), `navigator.vibrate()` (use vibration bridge), Service Workers, Web Workers, WebRTC, ES module syntax (`export` / `import`) in generated code.
+`navigator.share({files})` (use sharePhoto/shareText), `navigator.vibrate()` (use vibration bridge), Service Workers, Web Workers, WebRTC, ES module statements (`import ... from`, `export ...`) in generated code.
 
 ## Variable naming
 Never shadow window globals: `history`, `location`, `name`, `status`, `event`, `screen`, `navigator`, `top`, `parent`, `self`, `length`, `origin`. Use app-prefixed names (appHistory, currentLocation, itemStatus).

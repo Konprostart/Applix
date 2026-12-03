@@ -10,6 +10,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.25] - 2026-12-12
+
+Applix was corrupting valid generated JavaScript, and "Fix with AI" could not
+repair anything. Both are fixed at the source, with regression tests that fail
+on the old code.
+
+### The corruption: a comment containing the word `import`
+
+`ScriptSanitizer` decided whether a script was classic or an ES module with
+regexes over the raw text:
+
+```dart
+RegExp(r'''(^|[;{}()\s])import\s+[^;\n]*\bfrom\s*["']''')
+```
+
+A regex cannot tell a statement from a sentence. An ordinary comment -
+
+```js
+// you can import sample data from "seed.json"
+```
+
+- matched, so the tag was rewritten to `<script type="module">`. Module scope
+  hid `addItem` from the document, `try{window.addItem = addItem}` threw and was
+  swallowed, and every `onclick="addItem()"` died with
+  `ReferenceError: addItem is not defined`. The page still painted, which is why
+  it was reported as "a picture of an app with broken JavaScript".
+
+Nine of the ten realistic patterns that used to be misclassified are now
+correct. The fix is a real lexer (`lib/services/js_lexer.dart`), not another
+regex: comments are not tokens, and string, template and regex literals are
+single opaque tokens. `stripExports` is token-driven too, so `/export/` inside a
+regex literal is no longer treated as a keyword.
+
+**Proof, on the old code** (`tools/e2e/fixtures/08-import-comment.html`):
+
+```
+FAIL 08-import-comment  [p:text=145 c=1]
+  flow apk: FAIL items 0 -> 0 (""), global addItem=undefined
+  apk error: Uncaught [ReferenceError: addItem is not defined]
+```
+
+After the fix: `items 0 -> 1`, `global addItem=function`.
+
+### "Fix with AI" was blind and unchecked
+
+- It sent **only `widget.htmlContent`**. For a multi-file project the broken
+  JavaScript is in `js/app.js`, so the model was asked to fix a file it could
+  not see. `ProjectRepair.buildMessage` now sends the complete project with
+  filenames, the exact error, the file and line it came from, and the user's
+  original request.
+- It applied whatever came back. `RepairValidator` now refuses a repair that is
+  unchanged, empty, drops a project file, removes an element the app looks up,
+  loses persistence, still calls the undefined function, adds module syntax, or
+  returns a fraction of the app.
+- It accepted a cut-off answer. Repairs now run through `GenerationEngine`, so
+  a truncated response is completed or rejected, never applied.
+- The embedded result had **no Fix button at all**: the banner existed, the
+  action did not, and `onHtmlFixed` was `null`. It now has one, wired to
+  `onProjectFixed`, so the repaired document and its files become the build
+  input instead of only changing the screen.
+- The repair is verified **before** it is adopted: the candidate runs in the
+  preview, and a repair that still throws is reverted with the reason shown.
+
+### Prompt: the `import` contradiction
+
+The system prompt ordered data import/export features *and* forbade the words
+`import` and `export` anywhere. It now forbids ES **module statements** only and
+says explicitly that `importRecords()`, a button labelled "Import" and a comment
+about importing a backup are expected code.
+
+### Tests
+
+- `test/script_sanitizer_regression_test.dart` - 40 assertions over comments,
+  strings, template literals, regex literals, real imports/exports, inline
+  handlers and multi-file projects.
+- `test/project_repair_test.dart` - payload contents, error-location parsing and
+  every validator rejection/acceptance rule.
+- `tools/e2e/fixtures/08-import-comment.html` + a flow that clicks the inline
+  handler and asserts the list grew and `window.addItem` exists.
+- `tool/dart_checks/script_lexer_check.dart` (49) and
+  `tool/dart_checks/project_repair_check.dart` (37) for environments without
+  Flutter.
+- `tools/check_phase6.py` now fails if the raw-text import/export regexes, or
+  the entry-only repair payload, ever come back.
+
 ## [0.9.24] - 2026-12-11
 
 Generation could fail *after* producing a perfectly good app, and the builder

@@ -231,6 +231,74 @@ for needle in ("A picture is not an app", "An image as the interface",
     if needle not in prompt:
         errors.append(f"system_prompt.md is missing the mockup prohibition {needle!r}")
 
+# --- Classic scripts, never modules by accident -----------------------------
+#
+# The corruption bug: `hasImports`/`hasExports` searched the raw text with
+# regexes, so a comment saying `import records from "backup.json"` turned a
+# classic script into a module. Module scope hid every top-level function, so
+# `onclick` handlers died with `ReferenceError: ... is not defined` while the
+# page still painted. The decision must come from a token stream.
+SANITIZER = ROOT / "src/container_app/lib/services/script_sanitizer.dart"
+LEXER = ROOT / "src/container_app/lib/services/js_lexer.dart"
+REPAIR = ROOT / "src/container_app/lib/services/project_repair.dart"
+LEXER_CHECK = ROOT / "src/container_app/tool/dart_checks/script_lexer_check.dart"
+REPAIR_CHECK = ROOT / "src/container_app/tool/dart_checks/project_repair_check.dart"
+SANITIZER_TEST = ROOT / "src/container_app/test/script_sanitizer_regression_test.dart"
+REPAIR_TEST = ROOT / "src/container_app/test/project_repair_test.dart"
+IMPORT_FIXTURE = ROOT / "tools/e2e/fixtures/08-import-comment.html"
+
+sanitizer = read(SANITIZER, "ScriptSanitizer")
+lexer = read(LEXER, "JS lexer")
+repair = read(REPAIR, "ProjectRepair service")
+read(LEXER_CHECK, "lexer regression check")
+read(REPAIR_CHECK, "repair regression check")
+sanitizer_test = read(SANITIZER_TEST, "sanitizer regression tests")
+read(REPAIR_TEST, "repair payload tests")
+read(IMPORT_FIXTURE, "import-comment fixture")
+
+if "import 'js_lexer.dart';" not in sanitizer:
+    errors.append("script_sanitizer.dart no longer uses the token stream, so a "
+                  "comment or string can be read as module syntax again")
+if "JsLexer.tokenize(" not in sanitizer:
+    errors.append("script_sanitizer.dart does not tokenize before deciding "
+                  "classic vs module")
+for banned in ("_identImport", "_identImportFrom", "_exportToken"):
+    if banned in sanitizer:
+        errors.append(f"script_sanitizer.dart reintroduced the raw-text pattern "
+                      f"{banned}, which matches comments and strings")
+if "isStaticImportStatement" not in lexer or "isExportKeyword" not in lexer:
+    errors.append("js_lexer.dart no longer classifies import/export keywords")
+if "class RepairValidator" not in repair:
+    errors.append("project_repair.dart lost the repair validator")
+
+# Fix with AI must send the whole project and check the answer before applying.
+for needle in ("ProjectRepair.buildMessage(", "RepairValidator.validate(",
+               "GenerationEngine.generateDocument("):
+    if needle not in preview:
+        errors.append(f"preview_screen.dart no longer calls {needle} in the "
+                      f"repair path")
+if "widget.htmlContent}\n\`\`\`" in preview:
+    errors.append("preview_screen.dart sends only the entry document to the "
+                  "repair model again")
+if "onProjectFixed" not in preview or "_applyRepairedProject" not in create:
+    errors.append("a repaired project no longer reaches the build input")
+if "preview-fix-ai-key" not in preview:
+    errors.append("the embedded result lost its Fix with AI action")
+if "RepairValidator" not in repair:
+    errors.append("the repair validator is gone")
+
+# The prompt must not forbid the words, only the module statements.
+if "Never write the words `export`" in prompt:
+    errors.append("system_prompt.md forbids the words import/export again, which "
+                  "contradicts its own data import/export requirement")
+if "This is about JavaScript **module syntax**" not in prompt:
+    errors.append("system_prompt.md no longer separates module syntax from data "
+                  "import/export features")
+
+# The regression tests must exist and carry the reported case.
+if "import sample data from" not in sanitizer_test:
+    errors.append("script_sanitizer_regression_test.dart lost the reported case")
+
 if errors:
     for error in errors:
         print(f"ERROR: {error}")

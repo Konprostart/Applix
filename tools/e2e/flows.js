@@ -387,6 +387,27 @@ const flows = {
     };
   },
 
+  // The reported failure: a classic script whose comments and strings mention
+  // `import` / `export`. The old raw-text regex classified it as a module, which
+  // hid `addItem` from the document and killed the inline onclick handler.
+  '08-import-comment'(window) {
+    const doc = window.document;
+    const list = doc.getElementById('list');
+    const before = list.children.length;
+    click(window, '#add');
+    const after = list.children.length;
+    const text = list.textContent;
+
+    // A module script would not have exposed these on the global object.
+    const globalFn = typeof window.addItem;
+
+    return {
+      ok: before === 0 && after === 1 && /Item 1/.test(text) &&
+        typeof window.helpText === 'string' && globalFn === 'function',
+      detail: `items ${before} -> ${after} ("${text}"), global addItem=${globalFn}`,
+    };
+  },
+
   // The same close helper with no kit on the page at all: the runtime guard
   // must provide a real implementation instead of letting the click throw.
   '09-sheets-no-kit'(window) {

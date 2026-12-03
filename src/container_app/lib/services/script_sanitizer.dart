@@ -12,9 +12,16 @@
 ///     points at a module, is switched to `type="module"` and followed by a
 ///     small glue module that exposes its exports on `window`, so classic code
 ///     can still call them.
+///
+/// Both decisions are made on a **token stream**, never on raw text. See
+/// [JsLexer]: a regex that looks for `import ... from "` also matches a
+/// sentence in a comment, and turning such a script into a module hides every
+/// top-level function from the document - every `onclick` in the app then dies
+/// with `ReferenceError: ... is not defined` while the page still paints.
 library;
 
 import 'document_repair.dart';
+import 'js_lexer.dart';
 
 class ScriptNormalization {
   final String html;
@@ -34,88 +41,114 @@ class ScriptSanitizer {
   static final RegExp _typeAttr = RegExp(
       r'''\s+type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)''',
       caseSensitive: false);
-  static final RegExp _identImport =
-      RegExp(r'''(^|[;{}()\s])import\s*["']''', multiLine: true);
-  static final RegExp _identImportFrom = RegExp(
-      r'''(^|[;{}()\s])import\s+[^;\n]*\bfrom\s*["']''',
-      multiLine: true);
-  static final RegExp _exportToken =
-      RegExp(r'''(^|[^\w$])export\b''', caseSensitive: false);
 
-  static bool hasImports(String code) =>
-      _identImport.hasMatch(code) || _identImportFrom.hasMatch(code);
+  /// True when [code] contains a real `import` **statement**.
+  ///
+  /// Comments, string literals, template literals, regex literals, property
+  /// names (`obj.import`), object keys and the classic-script-legal forms
+  /// `import(...)` / `import.meta` do not count.
+  static bool hasImports(String code) => _scan(code).hasImport;
 
-  static bool hasExports(String code) => _exportToken.hasMatch(code);
+  /// True when [code] contains a real `export` keyword.
+  static bool hasExports(String code) => _scan(code).hasExport;
+
+  static _JsScan _scan(String code) {
+    final cached = _cache[code];
+    if (cached != null) return cached;
+    final scan = _JsScan.of(JsLexer.tokenize(code));
+    if (_cache.length > 8) _cache.clear();
+    _cache[code] = scan;
+    return scan;
+  }
+
+  /// Memoizes the token scan for the few files a document loads repeatedly
+  /// (`applix-ui.js` is normalized on every preview load and every build).
+  static final Map<String, _JsScan> _cache = {};
 
   /// Removes module export syntax, keeping the declarations themselves.
   ///
-  /// The scan is literal-aware: `export` inside strings, template literals or
-  /// comments is left alone.
+  /// Token-driven: `export` inside a comment, a string, a template literal or a
+  /// regex literal is left untouched, and so is `{ export: 1 }` or `a.export`.
   static String stripExports(String code) {
     if (!code.contains('export')) return code;
-    final out = StringBuffer();
-    var i = 0;
-    final n = code.length;
+    final tokens = JsLexer.tokenize(code);
+    final edits = <_Edit>[];
 
-    while (i < n) {
-      final c = code[i];
-      if (c == '/' && i + 1 < n && code[i + 1] == '/') {
-        final end = code.indexOf('\n', i);
-        final stop = end == -1 ? n : end;
-        out.write(code.substring(i, stop));
-        i = stop;
-        continue;
-      }
-      if (c == '/' && i + 1 < n && code[i + 1] == '*') {
-        final end = code.indexOf('*/', i + 2);
-        final stop = end == -1 ? n : end + 2;
-        out.write(code.substring(i, stop));
-        i = stop;
-        continue;
-      }
-      if (c == '"' || c == '\'') {
-        final pad = _stringStart(code, i, quoted: true);
-        out.write(code.substring(i, pad));
-        i = pad;
-        continue;
-      }
-      if (c == '`') {
-        final end = _templateEnd(code, i);
-        out.write(code.substring(i, end));
-        i = end;
-        continue;
-      }
-      if ((c == 'e' || c == 'E') &&
-          code.startsWith('export', i) &&
-          (i == 0 || !_isIdent(code.codeUnitAt(i - 1))) &&
-          (i + 6 >= n || !_isIdent(code.codeUnitAt(i + 6)))) {
-        final after = _skipBlank(code, i + 6);
-        final word = _word(code, after);
-        if (word == 'default') {
-          final exprStart = _skipBlank(code, after + 7);
-          final next = _word(code, exprStart);
-          if (next == 'function' ||
-              next == 'class' ||
-              next == 'async' ||
-              next.startsWith('function*')) {
-            i = after + 7;
-          } else {
-            out.write('var defaultExport = ');
-            i = exprStart;
-          }
-        } else if (word.startsWith('{')) {
-          i = _afterBalanced(code, after, '{', '}');
-          i = _skipStatementEnd(code, i);
-        } else if (word.startsWith('*')) {
-          i = _skipStatementEnd(code, after);
+    for (var i = 0; i < tokens.length; i++) {
+      if (!JsLexer.isExportKeyword(tokens, i)) continue;
+      final token = tokens[i];
+      final next = tokens[i + 1];
+
+      // `export default function|class|async ...` - drop the two keywords.
+      if (next.type == JsTokenType.identifier && next.text == 'default') {
+        final after = i + 2 < tokens.length ? tokens[i + 2] : null;
+        if (after != null &&
+            after.type == JsTokenType.identifier &&
+            (after.text == 'function' ||
+                after.text == 'class' ||
+                after.text == 'async')) {
+          edits.add(_Edit(token.start, next.end, ''));
         } else {
-          i = after;
+          edits.add(_Edit(token.start, next.end, 'var defaultExport ='));
         }
+        i++;
         continue;
       }
-      out.write(c);
-      i++;
+
+      // `export { a, b };` and `export * from 'x';` - drop the whole statement.
+      if (next.isOperator('{') || next.isOperator('*')) {
+        var j = i + 1;
+        var depth = 0;
+        var end = next.end;
+        for (; j < tokens.length; j++) {
+          final tk = tokens[j];
+          if (tk.isOperator('{')) depth++;
+          if (tk.isOperator('}')) {
+            depth--;
+            if (depth == 0) {
+              end = tk.end;
+              break;
+            }
+          }
+          if (next.isOperator('*')) {
+            if (tk.type == JsTokenType.string) {
+              end = tk.end;
+              break;
+            }
+            if (tk.isOperator(';')) {
+              end = tk.end;
+              break;
+            }
+          }
+        }
+        final semi = j + 1 < tokens.length ? tokens[j + 1] : null;
+        if (semi != null && semi.isOperator(';') && semi.start == end) {
+          end = semi.end;
+        }
+        edits.add(_Edit(token.start, end, ''));
+        i = j;
+        continue;
+      }
+
+      // `export function|class|const|let|var|async ...` - drop the keyword.
+      edits.add(_Edit(token.start, next.start, ''));
     }
+
+    if (edits.isEmpty) return code;
+    return _applyEdits(code, edits);
+  }
+
+  static String _applyEdits(String code, List<_Edit> edits) {
+    edits.sort((a, b) => a.start.compareTo(b.start));
+    final out = StringBuffer();
+    var cursor = 0;
+    for (final edit in edits) {
+      if (edit.start < cursor) continue; // overlapping edits: keep the first
+      out.write(code.substring(cursor, edit.start));
+      out.write(edit.replacement);
+      cursor = edit.end;
+    }
+    out.write(code.substring(cursor));
     return out.toString();
   }
 
@@ -141,12 +174,13 @@ class ScriptSanitizer {
         final key = _fileKey(src, updated);
         if (key != null) {
           final code = updated[key]!;
-          if (hasImports(code)) {
+          final scan = _scan(code);
+          if (scan.hasImport) {
             out.write(_asModule(whole));
             out.write(_glue(src));
             continue;
           }
-          if (hasExports(code)) {
+          if (scan.hasExport) {
             // Declarations stay global once `export` is gone, so the tag can
             // remain a classic script.
             updated[key] = stripExports(code);
@@ -156,11 +190,12 @@ class ScriptSanitizer {
         continue;
       }
 
-      if (hasImports(body)) {
+      final bodyScan = _scan(body);
+      if (bodyScan.hasImport) {
         out.write(_asModule(whole));
         continue;
       }
-      if (hasExports(body)) {
+      if (bodyScan.hasExport) {
         out.write(whole.replaceFirst(body, stripExports(body)));
         continue;
       }
@@ -171,8 +206,8 @@ class ScriptSanitizer {
     // UI kit without loading it, the kit script itself. Idempotent, so running
     // this again on an already-repaired document changes nothing.
     return ScriptNormalization(
-        bindInlineHandlers(ensureVisibleContent(ensureVisibilityGuard(
-            DocumentRepair.apply(out.toString())))),
+        bindInlineHandlers(ensureVisibleContent(
+            ensureVisibilityGuard(DocumentRepair.apply(out.toString())))),
         updated);
   }
 
@@ -208,7 +243,9 @@ class ScriptSanitizer {
 
     final inner = body.group(1) ?? '';
     final visibleText = inner
-        .replaceAll(RegExp(r'<(script|style)\b[\s\S]*?</\1\s*>', caseSensitive: false), '')
+        .replaceAll(
+            RegExp(r'<(script|style)\b[\s\S]*?</\1\s*>', caseSensitive: false),
+            '')
         .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '')
         .replaceAll(RegExp(r'<[^>]*>'), '')
         .replaceAll(RegExp(r'\s+'), '');
@@ -241,7 +278,8 @@ class ScriptSanitizer {
         'html,body{min-height:100%;}'
         'body,#app,#root,main,.ax-page{opacity:1;visibility:visible;}'
         '</style>';
-    final head = RegExp(r'<head\b[^>]*>', caseSensitive: false).firstMatch(html);
+    final head =
+        RegExp(r'<head\b[^>]*>', caseSensitive: false).firstMatch(html);
     if (head == null) return html; // fragments are left exactly as they are
     return html.substring(0, head.end) + guard + html.substring(head.end);
   }
@@ -261,7 +299,8 @@ class ScriptSanitizer {
     final names = _inlineHandlerCall
         .allMatches(html)
         .map((m) => m.group(1)!)
-        .where((n) => !const {'this', 'event', 'return', 'if', 'javascript'}.contains(n))
+        .where((n) =>
+            !const {'this', 'event', 'return', 'if', 'javascript'}.contains(n))
         .toSet();
     if (names.isEmpty) return html;
     final bindings = StringBuffer('<script id="applix-handler-bind">\n');
@@ -271,12 +310,16 @@ class ScriptSanitizer {
     bindings.write('</script>');
     final close = html.toLowerCase().lastIndexOf('</body>');
     if (close == -1) return '$html\n$bindings';
-    return html.substring(0, close) + bindings.toString() + '\n' + html.substring(close);
+    return html.substring(0, close) +
+        bindings.toString() +
+        '\n' +
+        html.substring(close);
   }
 
   /// Sanitizes a document without knowing its project files. Used as a final
   /// pass right before the HTML is served or packaged.
-  static String normalizeDocument(String html) => normalize(html, const {}).html;
+  static String normalizeDocument(String html) =>
+      normalize(html, const {}).html;
 
   static String _glue(String specifier) {
     final safe = specifier.replaceAll('"', '%22');
@@ -290,118 +333,6 @@ class ScriptSanitizer {
         '  });\n'
         '}catch(e){}\n'
         '</script>';
-  }
-
-  static bool _isIdent(int c) =>
-      (c >= 0x30 && c <= 0x39) ||
-      (c >= 0x41 && c <= 0x5A) ||
-      (c >= 0x61 && c <= 0x7A) ||
-      c == 0x24 ||
-      c == 0x5F;
-
-  /// Index just past the string literal that starts at [i].
-  static int _stringStart(String code, int i, {required bool quoted}) {
-    final quote = code[i];
-    var j = i + 1;
-    while (j < code.length) {
-      final c = code[j];
-      if (c == '\\') {
-        j += 2;
-        continue;
-      }
-      if (c == quote) return j + 1;
-      if (c == '\n') return j;
-      j++;
-    }
-    return code.length;
-  }
-
-  /// Index just past the template literal that starts at [i].
-  static int _templateEnd(String code, int i) {
-    var j = i + 1;
-    while (j < code.length) {
-      final c = code[j];
-      if (c == '\\') {
-        j += 2;
-        continue;
-      }
-      if (c == '`') return j + 1;
-      if (c == r'$' && j + 1 < code.length && code[j + 1] == '{') {
-        j = _afterBalanced(code, j + 2, '{', '}');
-        continue;
-      }
-      j++;
-    }
-    return code.length;
-  }
-
-  static int _skipBlank(String code, int i) {
-    var j = i;
-    while (j < code.length) {
-      final c = code[j];
-      if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-        j++;
-        continue;
-      }
-      break;
-    }
-    return j;
-  }
-
-  static String _word(String code, int i) {
-    if (i >= code.length) return '';
-    final c = code[i];
-    if (c == '{' || c == '*') return c;
-    var j = i;
-    while (j < code.length && (_isIdent(code.codeUnitAt(j)) || code[j] == '*')) {
-      j++;
-    }
-    return code.substring(i, j);
-  }
-
-  static int _afterBalanced(String code, int i, String open, String close) {
-    var depth = 0;
-    var j = i;
-    while (j < code.length) {
-      final c = code[j];
-      if (c == '"' || c == '\'') {
-        j = _stringStart(code, j, quoted: true);
-        continue;
-      }
-      if (c == '`') {
-        j = _templateEnd(code, j);
-        continue;
-      }
-      if (c == open) depth++;
-      if (c == close) {
-        depth--;
-        if (depth == 0) return j + 1;
-      }
-      j++;
-    }
-    return code.length;
-  }
-
-  static int _skipStatementEnd(String code, int i) {
-    var j = i;
-    var depth = 0;
-    while (j < code.length) {
-      final c = code[j];
-      if (c == '"' || c == '\'') {
-        j = _stringStart(code, j, quoted: true);
-        continue;
-      }
-      if (c == '`') {
-        j = _templateEnd(code, j);
-        continue;
-      }
-      if (c == '{') depth++;
-      if (c == '}') depth--;
-      if (c == ';' && depth <= 0) return j + 1;
-      if (c == '\n' && depth <= 0) return j;
-      j++;
-    }
-    return code.length;
   }
 
   static String? _srcOf(String attrs) {
@@ -438,8 +369,40 @@ class ScriptSanitizer {
     final open = whole
         .substring(0, close + 1)
         .replaceAll(_typeAttr, '')
-        .replaceFirst(RegExp(r'<script', caseSensitive: false),
-            '<script type="module"');
+        .replaceFirst(
+            RegExp(r'<script', caseSensitive: false), '<script type="module"');
     return open + whole.substring(close + 1);
   }
+}
+
+/// The two facts [ScriptSanitizer] needs about a script, computed from one scan.
+class _JsScan {
+  final bool hasImport;
+  final bool hasExport;
+
+  const _JsScan(this.hasImport, this.hasExport);
+
+  factory _JsScan.of(List<JsToken> tokens) {
+    var hasImport = false;
+    var hasExport = false;
+    for (var i = 0; i < tokens.length; i++) {
+      if (!hasImport && JsLexer.isStaticImportStatement(tokens, i)) {
+        hasImport = true;
+      }
+      if (!hasExport && JsLexer.isExportKeyword(tokens, i)) {
+        hasExport = true;
+      }
+      if (hasImport && hasExport) break;
+    }
+    return _JsScan(hasImport, hasExport);
+  }
+}
+
+/// One literal replacement of `[start, end)` in the source.
+class _Edit {
+  final int start;
+  final int end;
+  final String replacement;
+
+  const _Edit(this.start, this.end, this.replacement);
 }

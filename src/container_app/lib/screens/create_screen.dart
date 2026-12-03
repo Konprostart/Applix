@@ -1711,15 +1711,38 @@ class CreateScreenState extends State<CreateScreen> {
         builder: (_) => PreviewScreen(
           htmlContent: html,
           projectFiles: projectFiles,
+          originalRequest: _originalPrompt,
           initialWarnings: issues.map((issue) => issue.consoleLine).toList(),
           onHtmlFixed: (fixed) {
             if (!mounted) return;
             _htmlController.text = fixed;
             setState(() {});
           },
+          onProjectFixed: _applyRepairedProject,
         ),
       ),
     );
+  }
+
+  /// Adopts a project that "Fix with AI" repaired.
+  ///
+  /// The repaired document has already been loaded in the preview and produced
+  /// no fatal error, so its bytes - entry plus files - become the new build
+  /// input. Without this the repair only changed what was on screen and the
+  /// next Build packaged the broken original again.
+  void _applyRepairedProject(String html, Map<String, String> files) {
+    if (!mounted) return;
+    setState(() {
+      _htmlController.text = html;
+      _extraFiles = {
+        for (final entry in files.entries)
+          if (entry.key != 'index.html' && entry.key != 'app.json')
+            entry.key: entry.value,
+      };
+      _generationError = null;
+    });
+    _addGenLog('repair applied: ${html.length} chars, '
+        '${_extraFiles.length} extra file(s)');
   }
 
   Future<void> _buildAiApp() async {
@@ -2471,7 +2494,14 @@ class CreateScreenState extends State<CreateScreen> {
         key: ValueKey('inline-preview-${html.length}-${html.hashCode}'),
         htmlContent: html,
         projectFiles: Map<String, String>.from(_extraFiles),
+        originalRequest: _originalPrompt,
         embedded: true,
+        onHtmlFixed: (fixed) {
+          if (!mounted) return;
+          _htmlController.text = fixed;
+          setState(() {});
+        },
+        onProjectFixed: _applyRepairedProject,
       ),
       code: html,
       generating: _aiGenerating,
