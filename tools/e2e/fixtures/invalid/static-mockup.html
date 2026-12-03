@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en" data-applix-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0B0B12">
+<title>Stockroom</title>
+<script src="applix-ui.js"></script>
+<style>
+  body { margin: 0; background: var(--ax-bg); color: var(--ax-text);
+         font-family: system-ui, Roboto, sans-serif; }
+  .ax-page { padding: 16px; }
+  .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+  .kpi { padding: 14px; border-radius: 16px; background: var(--ax-surface); }
+  .row { display: flex; justify-content: space-between; padding: 12px 0;
+         border-bottom: 1px solid var(--ax-border); }
+</style>
+</head>
+<body>
+  <div class="ax-page">
+    <div class="hero">
+      <div class="kpi"><span>Items</span><br><b class="ax-num">148</b></div>
+      <div class="kpi"><span>Value</span><br><b class="ax-num">&euro;12,480</b></div>
+      <div class="kpi"><span>Low stock</span><br><b class="ax-num">6</b></div>
+      <div class="kpi"><span>Suppliers</span><br><b class="ax-num">12</b></div>
+    </div>
+    <div class="ax-segmented">
+      <button class="ax-segmented__item is-active">All</button>
+      <button class="ax-segmented__item">Low</button>
+      <button class="ax-segmented__item">Out</button>
+    </div>
+    <div class="ax-search"><input class="ax-input" type="search" placeholder="Search items"></div>
+    <div class="ax-card ax-list">
+      <div class="row"><span>Blue widget</span><span class="ax-num">&euro;4.50</span></div>
+      <div class="row"><span>Steel bolt M8</span><span class="ax-num">&euro;0.32</span></div>
+      <div class="row"><span>Copper wire 1m</span><span class="ax-num">&euro;1.20</span></div>
+    </div>
+    <button class="ax-btn ax-btn--primary ax-btn--block">Add item</button>
+  </div>
+</body>
+</html>

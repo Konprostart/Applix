@@ -258,6 +258,135 @@ const flows = {
     };
   },
 
+
+  // Inventory Management: the app that proves the requirement "a real app, not
+  // a picture". Every assertion is a user action with an observable result:
+  // navigation, validation, create, edit, delete, search, filter, sort, the
+  // dashboard recomputing from the data, and the theme switch.
+  async 'starter/inventory'(window) {
+    const doc = window.document;
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const steps = [];
+    const press = (sel) => click(window, sel);
+    const sheetOpen = () => !!doc.querySelector('.ax-sheet-backdrop--show');
+    const itemNames = () => Array.from(doc.querySelectorAll('#list li'))
+      .map((li) => (li.querySelector('h3') || {}).textContent || '');
+    const sheetButton = (label) => Array.from(
+      doc.querySelectorAll('.ax-sheet__actions button'))
+      .find((b) => new RegExp(label, 'i').test(b.textContent));
+    const setValue = (sel, value) => {
+      const el = doc.querySelector(sel);
+      if (!el) throw new Error('no field ' + sel);
+      el.value = value;
+      el.dispatchEvent(new window.Event('input', { bubbles: true }));
+      return el;
+    };
+
+    // ── navigation: every screen reachable through the bottom nav ──────────
+    const dashboardValue = doc.getElementById('k-value').textContent;
+    press('.ax-bottom-nav__item[data-id="items"]');
+    const itemsVisible = doc.querySelector('[data-screen="items"]').classList.contains('is-active');
+    const dashHidden = doc.querySelector('[data-screen="dash"]').style.display === 'none';
+    steps.push('items-screen=' + (itemsVisible && dashHidden));
+
+    const seeded = itemNames();
+    steps.push('seeded=' + seeded.length);
+
+    // ── validation: an empty name must not save, the sheet stays open ──────
+    press('#add');
+    await sleep(140);
+    const opened = sheetOpen();
+    sheetButton('Add item').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(140);
+    const stayedOpen = sheetOpen();
+    steps.push('validates=' + (opened && stayedOpen));
+
+    // ── create: a real record appears and the dashboard recomputes ─────────
+    setValue('#f-name', 'Copper pipe 2 m');
+    setValue('#f-sku', 'CU-PIPE');
+    setValue('#f-qty', '12');
+    setValue('#f-cost', '6.25');
+    setValue('#f-reorder', '10');
+    setValue('#f-supplier', 'Elektro');
+    sheetButton('Add item').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(340);
+    const added = itemNames().includes('Copper pipe 2 m');
+    const closed = !sheetOpen();
+    steps.push('created=' + (added && closed));
+
+    // ── edit: tapping a row opens it prefilled, saving changes the record ──
+    const row = Array.from(doc.querySelectorAll('#list li'))
+      .find((li) => /Copper pipe/.test(li.textContent));
+    row.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(140);
+    const prefilled = doc.querySelector('#f-name') && doc.querySelector('#f-name').value;
+    setValue('#f-qty', '8');
+    sheetButton('Save changes').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(340);
+    const editedRow = Array.from(doc.querySelectorAll('#list li'))
+      .find((li) => /Copper pipe/.test(li.textContent));
+    const edited = !!editedRow && /8 left/.test(editedRow.textContent);
+    steps.push('edited=' + (prefilled === 'Copper pipe 2 m' && edited));
+
+    // ── search and filter ──────────────────────────────────────────────────
+    type(window, '#q', 'Copper pipe');
+    const onlyOne = doc.querySelectorAll('#list li').length === 1;
+    type(window, '#q', 'zzzz-nothing');
+    const emptyShown = !doc.getElementById('empty').hidden;
+    type(window, '#q', '');
+    steps.push('search=' + (onlyOne && emptyShown));
+
+    press('.ax-bottom-nav__item[data-id="items"]');
+    const lowItems = doc.querySelectorAll('#list li').length;
+    press('#filters .ax-segmented__item:nth-child(2)');
+    const lowOnly = doc.querySelectorAll('#list li').length;
+    press('#filters .ax-segmented__item:nth-child(1)');
+    steps.push('filter-low=' + (lowOnly > 0 && lowOnly < lowItems));
+
+    // ── sort changes the order ─────────────────────────────────────────────
+    const byValue = itemNames()[0];
+    press('#sort .ax-segmented__item:nth-child(2)');
+    const byName = itemNames()[0];
+    steps.push('sort=' + (byValue !== byName));
+
+    // ── dashboard reflects the data ────────────────────────────────────────
+    press('.ax-bottom-nav__item[data-id="dash"]');
+    const newValue = doc.getElementById('k-value').textContent;
+    const lowCount = doc.getElementById('k-low').textContent;
+    steps.push('dashboard=' + (newValue !== dashboardValue && Number(lowCount) > 0));
+
+    // ── delete behind a confirmation ───────────────────────────────────────
+    press('.ax-bottom-nav__item[data-id="items"]');
+    const beforeDelete = itemNames().length;
+    // Delete the last row (the sort is by name), never the new item: the new
+    // item must survive into the restart check, where it is visible in the
+    // dashboard's low-stock list.
+    const target = Array.from(doc.querySelectorAll('#list li')).pop();
+    target.querySelector('button').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(140);
+    const asked = sheetOpen() && /Delete item\?/.test(doc.body.textContent);
+    sheetButton('Delete').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    await sleep(340);
+    const afterDelete = itemNames().length;
+    steps.push('delete=' + (asked && afterDelete === beforeDelete - 1));
+
+    // ── theme ──────────────────────────────────────────────────────────────
+    press('.ax-bottom-nav__item[data-id="settings"]');
+    const beforeTheme = doc.documentElement.getAttribute('data-applix-theme');
+    press('#theme');
+    const afterTheme = doc.documentElement.getAttribute('data-applix-theme');
+    steps.push('theme=' + beforeTheme + '->' + afterTheme);
+
+    return {
+      ok: itemsVisible && dashHidden && seeded.length >= 4 && opened && stayedOpen &&
+        added && closed && edited && onlyOne && emptyShown && lowOnly > 0 &&
+        lowOnly < lowItems && byValue !== byName && newValue !== dashboardValue &&
+        Number(lowCount) > 0 && asked && afterDelete === beforeDelete - 1 &&
+        beforeTheme !== afterTheme,
+      detail: steps.join(' | '),
+    };
+  },
+
   // The same close helper with no kit on the page at all: the runtime guard
   // must provide a real implementation instead of letting the click throw.
   '09-sheets-no-kit'(window) {

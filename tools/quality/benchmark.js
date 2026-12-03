@@ -58,6 +58,17 @@ const RUBRIC = [
     test: ({ runtime }) => runtime.errors.length === 0 && !runtime.errorCard,
   },
   {
+    // The one criterion a mockup cannot fake. Every other rule here is a regex
+    // over the source; this one clicks the controls and counts what moved.
+    id: 'interactive',
+    weight: 10,
+    label: 'controls actually do something when clicked',
+    test: ({ runtime }) => {
+      const i = runtime.interaction;
+      return !!i && (i.responded > 0 || i.bridgeCalls > 0);
+    },
+  },
+  {
     id: 'navigation',
     weight: 10,
     label: 'multiple screens with a router',
@@ -157,6 +168,7 @@ function runtimeFacts(dir) {
       '--mode', 'apk',
       '--doc', path.join(dir, 'index.html'),
       '--root', dir,
+      '--interact',
       '--json',
     ], { cwd: REPO, stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 });
   } catch (err) {
@@ -186,6 +198,7 @@ function scoreApp(candidate, workRoot) {
     missing: results.filter((r) => !r.passed).map((r) => r.id),
     textLength: runtime.textLength,
     controls: runtime.controls,
+    interaction: runtime.interaction,
     errors: runtime.errors,
     preparedBytes: html.length,
   };
@@ -196,11 +209,17 @@ function scoreApp(candidate, workRoot) {
  * utility can score 80 by persisting and drawing a chart while still being one
  * screen with no form, which is exactly the shape this benchmark exists to catch.
  */
-const CORE = ['renders', 'clean', 'navigation', 'list', 'form', 'persistence'];
+const CORE = ['renders', 'clean', 'interactive', 'navigation', 'list', 'form', 'persistence'];
 
-function grade(score, max, missing = []) {
+function grade(score, max, missing = [], interaction = null) {
   const missingCore = missing.filter((id) => CORE.includes(id));
   const pct = (score / max) * 100;
+  // A page whose every control does nothing is not a prototype: it is a picture
+  // of an app, and it is named that way so a report cannot blur the two.
+  if (interaction && interaction.clicked > 0 && interaction.responded === 0 &&
+      interaction.bridgeCalls === 0) {
+    return 'static mockup';
+  }
   if (!missingCore.length && pct >= 95) return 'professional';
   if (!missingCore.length) return 'usable';
   if (missing.includes('renders')) return 'toy';
@@ -239,9 +258,15 @@ function main() {
     const bar = '\u2588'.repeat(Math.round((r.score / max) * 20))
       .padEnd(20, '\u00B7');
     console.log(
-      `${String(r.score).padStart(3)}/${max}  ${bar}  ${grade(r.score, max, r.missing).padEnd(12)} ${r.name}`);
+      `${String(r.score).padStart(3)}/${max}  ${bar}  ${grade(r.score, max, r.missing, r.interaction).padEnd(13)} ${r.name}`);
     if (r.missing.length) console.log('            missing: ' + r.missing.join(', '));
     if (opts.verbose) {
+      if (r.interaction) {
+        console.log('            interaction: clicked=' + r.interaction.clicked +
+          ' responded=' + r.interaction.responded +
+          ' mutations=' + r.interaction.mutated +
+          ' bridges=' + r.interaction.bridgeCalls);
+      }
       for (const e of r.errors) console.log('            error: ' + e);
     }
   }

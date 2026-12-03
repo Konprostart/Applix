@@ -106,9 +106,11 @@ The pipeline has two deterministic promises and one measured one:
    kit script, viewport, theme color and root height are fixed once for every
    surface. Test: `dart run tool/dart_checks/document_repair_check.dart`.
 3. **Quality is measured, not asserted.** `node tools/quality/benchmark.js`
-   scores any app on a 10-point rubric (navigation, dashboard, chart, list,
-   empty state, form, persistence, search, theme, renders clean) and runs each
-   app through the real pipeline. `docs/QUALITY.md` explains the rubric.
+   scores any app on an 11-point rubric (renders, clean, interactive,
+   navigation, dashboard, chart, list, empty state, form, persistence, search,
+   theme) and runs each app through the real pipeline; `interactive` actually
+   clicks the controls, and it is a core criterion. `docs/QUALITY.md` explains
+   the rubric.
 
 The system prompt ends with `assets/starters/reference.html` verbatim - a
 complete app with navigation, a validated sheet, search, delete confirmation, a
@@ -119,6 +121,40 @@ skeleton: that is exactly how generated apps became single-screen pages.
 `mountScreens(root, { active })` is the only supported way to switch screens
 (`<section class="ax-screen" data-screen="id">`). `tools/e2e/kit-screens.js`
 pins it.
+
+### A generated app must be usable, not just visible
+
+A static mockup renders perfectly, has no JavaScript errors and five controls
+that do nothing. Before 0.9.20 every gate in this project passed it, because
+every gate asked whether the app *painted*. The build gate now asks whether it
+can be *used*.
+
+- `lib/services/functionality_audit.dart` is the gate. Blocking findings:
+  `no-behavior`, `dead-controls`, `empty-handlers`, `image-interface`,
+  `missing-script`. `no-persistence` is advisory on purpose - an app may store
+  its records in the device calendar, SQLite or a server.
+- `create_screen._doBuild` refuses to package a blocking finding and offers a
+  repair; it never offers "build anyway". `_repairFunctionality` runs before the
+  UI polish so a cosmetic rewrite cannot preserve the mockup.
+- An image, screenshot or mockup is **never** an interface. The prompt says so,
+  `image-interface` blocks it, and the polished-but-dead shape is graded
+  `static mockup`.
+- A cut-off answer is never built: `_generateDocument` throws instead of
+  returning the partial text.
+- The runtime probe clicks up to five controls and reports `sampled`/`responded`;
+  `RuntimeReport.inert` is fatal except for hardware apps
+  (`FunctionalityAudit.usesNativeBridge`), whose buttons answer through a bridge.
+
+Tests that must stay green:
+
+```bash
+node tools/e2e/functional-gate.js   # a mockup is rejected, a real app responds
+dart run tool/dart_checks/functionality_audit_check.dart   # or run_dart_checks.sh
+```
+
+`functional-gate.js` runs inside `tools/e2e/run-all.js`. The Flutter test
+(`test/functionality_audit_test.dart`) is the CI gate. Do not weaken either to
+make an app pass; fix the app.
 
 ### Overlay helpers are a single API
 

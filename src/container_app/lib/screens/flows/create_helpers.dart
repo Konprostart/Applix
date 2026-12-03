@@ -103,6 +103,7 @@ const starterTemplates = [
   ('starter:alarmtest',  '\u23F0', 'Alarm',              'Alarm that fires when closed'),
   ('starter:expensetracker', '\uD83E\uDDFE', 'Expense Tracker', 'Budgets, categories, search and charts'),
   ('starter:reference',  '\uD83E\uDD16', 'Business App Starter', 'Navigation, forms, charts, search, theme - the full structure'),
+  ('starter:inventory',  '\uD83D\uDCE6', 'Inventory Management', 'Stock, reorder levels, valuation chart, search and CRUD'),
 ];
 
 const demoTemplates = [

@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en" data-applix-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0B0B12">
+<title>Stockroom</title>
+<script src="applix-ui.js"></script>
+<style>
+  body { margin: 0; background: var(--ax-bg); color: var(--ax-text);
+         font-family: system-ui, Roboto, sans-serif; }
+  .page { padding: calc(12px + var(--ax-safe-top)) 16px calc(96px + var(--ax-safe-bottom));
+          max-width: 720px; margin: 0 auto; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .muted { color: var(--ax-text-dim); font-size: 13px; }
+  .faint { color: var(--ax-text-faint); font-size: 12px; }
+  .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .kpi { padding: 14px; }
+  .kpi b { display: block; font-size: 22px; font-weight: 700;
+           font-variant-numeric: tabular-nums; letter-spacing: -.02em; margin-top: 2px; }
+  .kpi small { font-size: 12px; color: var(--ax-text-dim); }
+  .kpi--alert b { color: var(--ax-danger, #FF6B6B); }
+  .charts { display: grid; gap: 12px; margin-bottom: 12px; }
+  .chart-head { font-size: 13px; font-weight: 600; color: var(--ax-text-dim); margin-bottom: 8px; }
+  .item { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; }
+  .item h3 { margin: 0; font-size: 15px; font-weight: 600; }
+  .item p { margin: 3px 0 0; font-size: 12px; color: var(--ax-text-faint); }
+  .amt { font-variant-numeric: tabular-nums; font-weight: 700; text-align: right; }
+  .amt small { display: block; font-weight: 500; color: var(--ax-text-faint); font-size: 11px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
+          font-weight: 600; background: var(--ax-surface-2, rgba(255,255,255,.07));
+          color: var(--ax-text-dim); margin-left: 6px; }
+  .pill--low { background: rgba(255,193,7,.16); color: #FFC107; }
+  .pill--out { background: rgba(255,107,107,.16); color: #FF6B6B; }
+  .field { display: grid; gap: 6px; margin-bottom: 12px; }
+  .field label { font-size: 13px; font-weight: 600; color: var(--ax-text-dim); }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .toolbar { display: grid; gap: 10px; margin: 12px 0; }
+  .sortbar { display: flex; gap: 8px; align-items: center; }
+</style>
+</head>
+<body>
+<div class="ax-appbar">
+  <div class="ax-appbar__title">Stockroom</div>
+  <button class="ax-icon-btn" id="go-settings" type="button" aria-label="Settings">
+    <span data-ax-icon="settings"></span>
+  </button>
+</div>
+
+<div class="page" id="screens">
+  <section class="ax-screen" data-screen="dash">
+    <div class="kpis">
+      <div class="ax-card kpi">
+        <small>Stock value</small>
+        <b id="k-value">&euro;0.00</b>
+      </div>
+      <div class="ax-card kpi">
+        <small>Units on hand</small>
+        <b id="k-units">0</b>
+      </div>
+      <div class="ax-card kpi kpi--alert">
+        <small>Low stock</small>
+        <b id="k-low">0</b>
+      </div>
+      <div class="ax-card kpi">
+        <small>Suppliers</small>
+        <b id="k-suppliers">0</b>
+      </div>
+    </div>
+
+    <div class="charts">
+      <div class="ax-card">
+        <div class="chart-head">Value by category</div>
+        <div id="chart-bars"></div>
+      </div>
+      <div class="ax-card">
+        <div class="row">
+          <div>
+            <div class="chart-head" style="margin:0">Health</div>
+            <p class="faint" id="health-label" style="margin:4px 0 0">No items</p>
+          </div>
+          <div id="chart-donut" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="ax-card">
+      <div class="row" style="margin-bottom:10px">
+        <strong style="font-size:14px">Needs restocking</strong>
+        <button class="ax-btn ax-btn--ghost" id="see-low" type="button" style="padding:6px 10px">View all</button>
+      </div>
+      <ul class="ax-list" id="low-list"></ul>
+      <p class="faint" id="low-none">Everything is above its reorder level.</p>
+    </div>
+  </section>
+
+  <section class="ax-screen" data-screen="items">
+    <div class="toolbar">
+      <div class="ax-search">
+        <input class="ax-input" id="q" type="search" placeholder="Search name or SKU" autocomplete="off">
+      </div>
+      <div id="filters"></div>
+      <div class="sortbar">
+        <span class="muted">Sort</span>
+        <div id="sort"></div>
+      </div>
+    </div>
+    <ul class="ax-list" id="list"></ul>
+    <div class="ax-empty" id="empty" hidden>
+      <strong>No items match</strong>
+      <span>Change the search or add your first item with the + button.</span>
+    </div>
+  </section>
+
+  <section class="ax-screen" data-screen="settings">
+    <div class="ax-card">
+      <div class="row">
+        <span>Appearance</span>
+        <button class="ax-btn ax-btn--secondary" id="theme" type="button">Light</button>
+      </div>
+    </div>
+    <div class="ax-card" style="margin-top:12px">
+      <div class="row">
+        <span>Restore sample stock</span>
+        <button class="ax-btn ax-btn--secondary" id="reseed" type="button">Restore</button>
+      </div>
+    </div>
+    <div class="ax-card" style="margin-top:12px">
+      <div class="row">
+        <span>Delete every item</span>
+        <button class="ax-btn ax-btn--danger" id="clear" type="button">Clear</button>
+      </div>
+    </div>
+    <p class="faint" style="margin-top:12px">
+      Stock is stored on this device and saved after every change.
+    </p>
+  </section>
+</div>
+
+<nav id="nav"></nav>
+<button class="ax-fab" id="add" type="button" aria-label="Add item">
+  <span data-ax-icon="plus"></span>
+</button>
+
+<script>
+(function () {
+  'use strict';
+
+  var KEY = 'stockroom.v1';
+  var THEME_KEY = 'stockroom.theme';
+  var CATEGORIES = ['Parts', 'Tools', 'Packaging', 'Consumables'];
+  var SEED = [
+    { id: 's1', name: 'Steel bolt M8', sku: 'BOL-M8', qty: 240, cost: 0.32, reorder: 100, supplier: 'Fabrik', category: 'Parts' },
+    { id: 's2', name: 'Copper wire 1 m', sku: 'CU-1M', qty: 18, cost: 1.2, reorder: 40, supplier: 'Elektro', category: 'Parts' },
+    { id: 's3', name: 'Cordless drill', sku: 'DRL-18V', qty: 4, cost: 84.5, reorder: 2, supplier: 'Werkzeug', category: 'Tools' },
+    { id: 's4', name: 'Shipping box L', sku: 'BOX-L', qty: 120, cost: 0.75, reorder: 60, supplier: 'Karton', category: 'Packaging' },
+    { id: 's5', name: 'Safety gloves', sku: 'GLV-9', qty: 0, cost: 3.4, reorder: 20, supplier: 'Fabrik', category: 'Consumables' }
+  ];
+
+  var state = {
+    items: [],
+    screen: 'dash',
+    query: '',
+    filter: 'all',
+    sort: 'value'
+  };
+  var screens = null;
+
+  // ── storage ──────────────────────────────────────────────────────────────
+  function load() {
+    try {
+      var raw = window.iappyx ? iappyx.load(KEY) : localStorage.getItem(KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed)) return parsed;
+    } catch (err) {
+      showError('Could not read saved stock: ' + err.message);
+    }
+    return SEED.slice();
+  }
+
+  function persist() {
+    try {
+      var json = JSON.stringify(state.items);
+      if (window.iappyx) iappyx.save(KEY, json);
+      else localStorage.setItem(KEY, json);
+    } catch (err) {
+      showError('Could not save stock: ' + err.message);
+    }
+  }
+
+  // ── maths (all real, recomputed from state) ──────────────────────────────
+  function money(value) {
+    return '\u20AC' + Number(value || 0).toFixed(2);
+  }
+
+  function num(value) {
+    return Number(value || 0).toLocaleString('en-US');
+  }
+
+  function stockValue(item) {
+    return Number(item.qty || 0) * Number(item.cost || 0);
+  }
+
+  function totalValue() {
+    return state.items.reduce(function (sum, item) { return sum + stockValue(item); }, 0);
+  }
+
+  function totalUnits() {
+    return state.items.reduce(function (sum, item) { return sum + Number(item.qty || 0); }, 0);
+  }
+
+  function lowStock() {
+    return state.items.filter(function (item) { return Number(item.qty) <= Number(item.reorder); });
+  }
+
+  function byCategory() {
+    var out = {};
+    state.items.forEach(function (item) {
+      var key = item.category || 'Other';
+      out[key] = (out[key] || 0) + stockValue(item);
+    });
+    return out;
+  }
+
+  function suppliers() {
+    var seen = {};
+    state.items.forEach(function (item) {
+      if (item.supplier) seen[String(item.supplier).toLowerCase()] = true;
+    });
+    return Object.keys(seen).length;
+  }
+
+  function filtered() {
+    var q = state.query.trim().toLowerCase();
+    var rows = state.items.filter(function (item) {
+      if (state.filter === 'low' && !(Number(item.qty) <= Number(item.reorder))) return false;
+      if (state.filter === 'out' && Number(item.qty) > 0) return false;
+      if (!q) return true;
+      return (String(item.name) + ' ' + String(item.sku) + ' ' + String(item.supplier))
+        .toLowerCase().indexOf(q) >= 0;
+    });
+    var sorters = {
+      value: function (a, b) { return stockValue(b) - stockValue(a); },
+      name: function (a, b) { return String(a.name).localeCompare(String(b.name)); },
+      qty: function (a, b) { return Number(a.qty) - Number(b.qty); }
+    };
+    return rows.sort(sorters[state.sort] || sorters.value);
+  }
+
+  function uid() {
+    return 'i-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function statusOf(item) {
+    if (Number(item.qty) <= 0) return { cls: 'pill--out', label: 'Out' };
+    if (Number(item.qty) <= Number(item.reorder)) return { cls: 'pill--low', label: 'Low' };
+    return { cls: '', label: 'In stock' };
+  }
+
+  // ── rendering ────────────────────────────────────────────────────────────
+  function renderDashboard() {
+    document.getElementById('k-value').textContent = money(totalValue());
+    document.getElementById('k-units').textContent = num(totalUnits());
+    document.getElementById('k-low').textContent = String(lowStock().length);
+    document.getElementById('k-suppliers').textContent = String(suppliers());
+
+    var cats = byCategory();
+    var labels = Object.keys(cats);
+    var values = labels.map(function (label) { return cats[label]; });
+    var bars = document.getElementById('chart-bars');
+    bars.textContent = '';
+    if (!labels.length) {
+      var none = document.createElement('p');
+      none.className = 'faint';
+      none.textContent = 'Add an item to see the breakdown.';
+      bars.appendChild(none);
+    } else {
+      bars.appendChild(barChart(values, {
+        labels: labels,
+        format: function (value) { return money(value); }
+      }));
+    }
+
+    var total = state.items.length;
+    var healthy = state.items.filter(function (item) { return Number(item.qty) > Number(item.reorder); }).length;
+    var percent = total ? Math.round((healthy / total) * 100) : 0;
+    var donutBox = document.getElementById('chart-donut');
+    donutBox.textContent = '';
+    donutBox.appendChild(donut(percent, { label: percent + '%' }));
+    document.getElementById('health-label').textContent = total
+      ? healthy + ' of ' + total + ' items are above their reorder level.'
+      : 'No items yet.';
+
+    var lowList = document.getElementById('low-list');
+    lowList.textContent = '';
+    var low = lowStock().sort(function (a, b) { return Number(a.qty) - Number(b.qty); }).slice(0, 4);
+    low.forEach(function (item) { lowList.appendChild(row(item, true)); });
+    document.getElementById('low-none').hidden = low.length > 0;
+    lowList.style.display = low.length ? '' : 'none';
+  }
+
+  function row(item, compact) {
+    var li = document.createElement('li');
+    li.className = 'ax-card item ax-anim-in';
+    li.dataset.id = item.id;
+
+    var main = document.createElement('div');
+    var title = document.createElement('h3');
+    title.textContent = item.name;
+    var status = statusOf(item);
+    if (status.cls) {
+      var pill = document.createElement('span');
+      pill.className = 'pill ' + status.cls;
+      pill.textContent = status.label;
+      title.appendChild(pill);
+    }
+    var meta = document.createElement('p');
+    meta.textContent = item.sku + ' \u00B7 ' + num(item.qty) + ' left \u00B7 reorder at ' + num(item.reorder);
+    main.appendChild(title);
+    main.appendChild(meta);
+
+    var amount = document.createElement('span');
+    amount.className = 'amt';
+    amount.textContent = money(stockValue(item));
+    var each = document.createElement('small');
+    each.textContent = money(item.cost) + ' each';
+    amount.appendChild(each);
+
+    li.appendChild(main);
+    li.appendChild(amount);
+    if (!compact) {
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ax-icon-btn';
+      del.setAttribute('aria-label', 'Delete ' + item.name);
+      del.appendChild(icon('trash', { size: 16 }));
+      del.addEventListener('click', function () { askDelete(item); });
+      li.appendChild(del);
+    }
+    li.addEventListener('click', function (event) {
+      if (event.target.closest('button')) return;
+      editItem(item);
+    });
+    return li;
+  }
+
+  function renderList() {
+    var list = document.getElementById('list');
+    var rows = filtered();
+    list.textContent = '';
+    rows.forEach(function (item) { list.appendChild(row(item, false)); });
+    var empty = document.getElementById('empty');
+    empty.hidden = rows.length > 0;
+    list.style.display = rows.length ? '' : 'none';
+  }
+
+  function render() {
+    renderDashboard();
+    renderList();
+  }
+
+  // ── create / edit ────────────────────────────────────────────────────────
+  function itemForm(item) {
+    var form = document.createElement('div');
+    var editing = !!item;
+    var model = item || { name: '', sku: '', qty: 0, cost: 0, reorder: 5, supplier: '', category: CATEGORIES[0] };
+
+    function field(label, node) {
+      var wrap = document.createElement('div');
+      wrap.className = 'field';
+      var labelNode = document.createElement('label');
+      labelNode.textContent = label;
+      labelNode.setAttribute('for', node.id);
+      wrap.appendChild(labelNode);
+      wrap.appendChild(node);
+      form.appendChild(wrap);
+    }
+
+    function input(id, attrs) {
+      var node = document.createElement('input');
+      node.id = id;
+      node.className = 'ax-input';
+      Object.keys(attrs).forEach(function (key) { node[key] = attrs[key]; });
+      return node;
+    }
+
+    var nameInput = input('f-name', { type: 'text', placeholder: 'Steel bolt M8', autocomplete: 'off' });
+    nameInput.value = model.name;
+    var skuInput = input('f-sku', { type: 'text', placeholder: 'BOL-M8', autocomplete: 'off' });
+    skuInput.value = model.sku;
+    var supplierInput = input('f-supplier', { type: 'text', placeholder: 'Fabrik', autocomplete: 'off' });
+    supplierInput.value = model.supplier || '';
+    var qtyInput = input('f-qty', { type: 'number', inputMode: 'numeric', min: '0', step: '1' });
+    qtyInput.value = String(model.qty);
+    var costInput = input('f-cost', { type: 'number', inputMode: 'decimal', min: '0', step: '0.01' });
+    costInput.value = String(model.cost);
+    var reorderInput = input('f-reorder', { type: 'number', inputMode: 'numeric', min: '0', step: '1' });
+    reorderInput.value = String(model.reorder);
+
+    var categorySelect = document.createElement('select');
+    categorySelect.id = 'f-category';
+    categorySelect.className = 'ax-input ax-select';
+    CATEGORIES.forEach(function (name) {
+      var option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      if (name === model.category) option.selected = true;
+      categorySelect.appendChild(option);
+    });
+
+    field('Item name', nameInput);
+    field('SKU', skuInput);
+    var pair = document.createElement('div');
+    pair.className = 'pair';
+    form.appendChild(pair);
+    function paired(label, node) {
+      var wrap = document.createElement('div');
+      wrap.className = 'field';
+      var labelNode = document.createElement('label');
+      labelNode.textContent = label;
+      labelNode.setAttribute('for', node.id);
+      wrap.appendChild(labelNode);
+      wrap.appendChild(node);
+      pair.appendChild(wrap);
+    }
+    paired('Quantity', qtyInput);
+    paired('Unit cost', costInput);
+    var pair2 = document.createElement('div');
+    pair2.className = 'pair';
+    var reorderWrap = document.createElement('div');
+    reorderWrap.className = 'field';
+    var reorderLabel = document.createElement('label');
+    reorderLabel.textContent = 'Reorder at';
+    reorderLabel.setAttribute('for', reorderInput.id);
+    reorderWrap.appendChild(reorderLabel);
+    reorderWrap.appendChild(reorderInput);
+    var categoryWrap = document.createElement('div');
+    categoryWrap.className = 'field';
+    var categoryLabel = document.createElement('label');
+    categoryLabel.textContent = 'Category';
+    categoryLabel.setAttribute('for', categorySelect.id);
+    categoryWrap.appendChild(categoryLabel);
+    categoryWrap.appendChild(categorySelect);
+    pair2.appendChild(reorderWrap);
+    pair2.appendChild(categoryWrap);
+    form.appendChild(pair2);
+    field('Supplier', supplierInput);
+
+    openSheet({
+      title: editing ? 'Edit item' : 'New item',
+      content: form,
+      actions: [
+        { label: 'Cancel', kind: 'ghost' },
+        {
+          label: editing ? 'Save changes' : 'Add item',
+          close: false,
+          onClick: function () {
+            var name = nameInput.value.trim();
+            var qty = Number(qtyInput.value);
+            var cost = Number(costInput.value);
+            var reorder = Number(reorderInput.value);
+            if (!name) {
+              showError('Give the item a name.');
+              nameInput.focus();
+              return;
+            }
+            if (!isFinite(qty) || qty < 0 || Math.floor(qty) !== qty) {
+              showError('Quantity must be a whole number, 0 or more.');
+              qtyInput.focus();
+              return;
+            }
+            if (!isFinite(cost) || cost <= 0) {
+              showError('Unit cost must be greater than zero.');
+              costInput.focus();
+              return;
+            }
+            if (!isFinite(reorder) || reorder < 0) {
+              showError('Reorder level must be 0 or more.');
+              reorderInput.focus();
+              return;
+            }
+            var record = {
+              id: model.id || uid(),
+              name: name,
+              sku: skuInput.value.trim() || 'SKU-' + String(Date.now()).slice(-4),
+              qty: qty,
+              cost: Math.round(cost * 100) / 100,
+              reorder: reorder,
+              supplier: supplierInput.value.trim(),
+              category: categorySelect.value
+            };
+            if (editing) {
+              state.items = state.items.map(function (entry) {
+                return entry.id === record.id ? record : entry;
+              });
+            } else {
+              state.items.unshift(record);
+            }
+            persist();
+            render();
+            toast(editing ? 'Item updated' : 'Item added');
+            closeAllSheets();
+          }
+        }
+      ]
+    });
+  }
+
+  function addItem() { itemForm(null); }
+  function editItem(item) { itemForm(item); }
+
+  function askDelete(item) {
+    confirmDialog({
+      title: 'Delete item?',
+      message: item.name + ' \u00B7 ' + money(stockValue(item)) + ' on hand',
+      confirmLabel: 'Delete',
+      danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      state.items = state.items.filter(function (entry) { return entry.id !== item.id; });
+      persist();
+      render();
+      toast('Deleted');
+    });
+  }
+
+  // ── theme ────────────────────────────────────────────────────────────────
+  function currentTheme() {
+    return document.documentElement.getAttribute('data-applix-theme') === 'light' ? 'light' : 'dark';
+  }
+
+  function setTheme(next) {
+    document.documentElement.setAttribute('data-applix-theme', next);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', next === 'light' ? '#F5F6FA' : '#0B0B12');
+    try {
+      if (window.iappyx) iappyx.save(THEME_KEY, next);
+      else localStorage.setItem(THEME_KEY, next);
+    } catch (err) { /* theme is not worth an error toast */ }
+    var button = document.getElementById('theme');
+    if (button) button.textContent = next === 'light' ? 'Dark' : 'Light';
+  }
+
+  function start() {
+    state.items = load();
+    var saved = 'dark';
+    try {
+      saved = (window.iappyx ? iappyx.load(THEME_KEY) : localStorage.getItem(THEME_KEY)) || 'dark';
+    } catch (err) { saved = 'dark'; }
+    setTheme(saved === 'light' ? 'light' : 'dark');
+
+    mountIcons(document);
+    screens = mountScreens(document.getElementById('screens'), { active: 'dash' });
+    mountBottomNav(document.getElementById('nav'), {
+      items: [
+        { id: 'dash', label: 'Dashboard', icon: 'chart' },
+        { id: 'items', label: 'Items', icon: 'list' },
+        { id: 'settings', label: 'Settings', icon: 'settings' }
+      ],
+      active: 0,
+      onChange: function (item) { screens.show(item.id); }
+    });
+    mountSegmented(document.getElementById('filters'), {
+      options: [
+        { id: 'all', label: 'All' },
+        { id: 'low', label: 'Low' },
+        { id: 'out', label: 'Out' }
+      ],
+      active: 0,
+      onChange: function (option) {
+        state.filter = option.id;
+        renderList();
+      }
+    });
+    mountSegmented(document.getElementById('sort'), {
+      options: [
+        { id: 'value', label: 'Value' },
+        { id: 'name', label: 'Name' },
+        { id: 'qty', label: 'Qty' }
+      ],
+      active: 0,
+      onChange: function (option) {
+        state.sort = option.id;
+        renderList();
+      }
+    });
+
+    document.getElementById('add').addEventListener('click', addItem);
+    document.getElementById('go-settings').addEventListener('click', function () {
+      screens.show('settings');
+    });
+    document.getElementById('see-low').addEventListener('click', function () {
+      state.filter = 'low';
+      screens.show('items');
+      renderList();
+    });
+    document.getElementById('theme').addEventListener('click', function () {
+      setTheme(currentTheme() === 'light' ? 'dark' : 'light');
+    });
+    document.getElementById('reseed').addEventListener('click', function () {
+      confirmDialog({
+        title: 'Restore sample stock?',
+        message: 'This replaces your current items with the sample data.',
+        confirmLabel: 'Restore',
+        danger: true
+      }).then(function (ok) {
+        if (!ok) return;
+        state.items = SEED.slice();
+        persist();
+        render();
+        toast('Sample stock restored');
+      });
+    });
+    document.getElementById('clear').addEventListener('click', function () {
+      confirmDialog({
+        title: 'Delete every item?',
+        message: 'All stock records will be removed from this device.',
+        confirmLabel: 'Delete all',
+        danger: true
+      }).then(function (ok) {
+        if (!ok) return;
+        state.items = [];
+        persist();
+        render();
+        toast('All items deleted');
+      });
+    });
+    document.getElementById('q').addEventListener('input', function (event) {
+      state.query = event.target.value;
+      renderList();
+    });
+
+    render();
+  }
+
+  try {
+    start();
+  } catch (err) {
+    document.getElementById('screens').innerHTML =
+      '<div class="ax-card"><strong>The app could not start</strong><p class="muted">' +
+      (err && err.message ? err.message : err) + '</p></div>';
+  }
+})();
+</script>
+</body>
+</html>

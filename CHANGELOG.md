@@ -10,6 +10,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Nothing yet.
 
+## [0.9.20] - 2026-12-04
+
+A generated app could render perfectly and do nothing. This release makes that
+impossible to ship: the pipeline now has a functional gate, an unfinished answer
+is no longer treated as an app, and the model is told in the strongest terms
+that a picture is not an application.
+
+### Why 0.9.19 could ship a mockup
+
+Every gate in the pipeline asked the same question - *did the app paint without
+throwing?* A static mockup answers yes, with a perfect score. Proven with the
+production transform: a generated document with no JavaScript of its own, five
+controls and no handler anywhere produced `ok: true`, zero errors and 5 dead
+controls, and the quality benchmark called it a 70/100 "prototype". The click
+never happened, so nothing noticed.
+
+Three things made the static shape the *likeliest* outcome rather than an edge
+case:
+
+1. The boot contract tells the model to put the whole interface in the markup
+   first, so the JavaScript is always the last thing written and the first thing
+   lost when the output ceiling is reached.
+2. An answer that was still cut off after three continuation attempts was kept
+   "because it is better than nothing" and built. What survives a cut is exactly
+   the finished-looking layout with no behaviour.
+3. No gate executed a single interaction, so a button that did nothing and a
+   button that worked were indistinguishable to the pipeline.
+
+### Added
+- **`FunctionalityAudit`** (`lib/services/functionality_audit.dart`): a
+  deterministic, pure-Dart audit that asks whether the app can be *used*.
+  Blocking rules are the shapes that cannot possibly work: `no-behavior` (no
+  application JavaScript), `dead-controls` (controls, no handler at all),
+  `empty-handlers` (every handler is an empty body or `return false`),
+  `image-interface` (the screen is a picture) and `missing-script` (a script the
+  project does not contain). `no-persistence` is advisory: an app may store its
+  records in the device calendar, SQLite or a server.
+- **Build gate**: `_doBuild` refuses to package an app with a blocking finding
+  and offers a one-tap AI repair; it never offers "build anyway". The web-wrapper
+  path is exempt because it is a redirect to a site, not an app.
+- **`_repairFunctionality`**: when a generation renders but cannot be used, the
+  model is asked for the behaviour only, and the result is adopted only if it
+  removes a blocking finding. It runs before the UI polish so a cosmetic rewrite
+  cannot preserve the mockup.
+- **Runtime interaction probe**: the preview now clicks up to five controls and
+  counts DOM mutations. A report where every click did nothing is fatal
+  (`RuntimeReport.inert`), except for hardware apps whose buttons answer through
+  a bridge. The runtime probe check harness covers it.
+- **Executed regression test** (`tools/e2e/functional-gate.js`): submits a real
+  static mockup and an image-as-interface through the whole pipeline, asserts the
+  gate rejects both, that the packaged bytes are still rejected once the runtime
+  guard and kit are injected, and that a real app responds to its controls. It
+  fails if any of that stops being true (verified by breaking the fix).
+- **`flutter test` coverage** (`test/functionality_audit_test.dart`) including
+  the no-false-positive cases, and a local `dart run` mirror in
+  `tool/dart_checks/`.
+- **Inventory Management starter** (`assets/starters/inventory.html`) with
+  dashboard valuation, low-stock KPIs, a category chart, search, filter, sort,
+  full CRUD behind validation and a confirm dialog, theme switch and
+  persistence - plus a 30-assertion functional flow in `tools/e2e/flows.js`.
+- The quality benchmark scores an `interactive` criterion by *clicking* the
+  app, and it is a core requirement: a page whose controls do nothing is now
+  graded `static mockup` and can never be `usable`.
+
+### Changed
+- **A cut-off answer is never built.** `_generateDocument` throws instead of
+  returning the partial text; the user gets an actionable message and nothing is
+  packaged.
+- The polish pass may no longer replace a working app with a non-functional one.
+- The system prompt and `SPEC.md` gained the "A picture is not an app" rules, a
+  five-question self-check before answering, and the exact prohibitions the
+  build gate enforces.
+- `tools/e2e/harness.js` gained `--interact`, which clicks visible controls and
+  reports `{clicked, mutated, responded, bridgeCalls}`.
+- `tools/check_phase6.py` fails if the gate, the repair pass or the prompt rules
+  are removed, so CI covers the new contract.
+
+### Fixed
+- Generated apps that rendered but could not be interacted with.
+- Silent acceptance of truncated generations.
+- A composite image or screenshot could be treated as a finished application.
+
 ## [0.9.19] - 2026-12-03
 
 Fixes what 0.9.18 got wrong on CI; the release run for 0.9.18 failed before

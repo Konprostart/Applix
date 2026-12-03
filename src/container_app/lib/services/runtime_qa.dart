@@ -52,7 +52,8 @@ class RuntimeQa {
   /// inconclusive probe (old WebView, no report) does not block: it must not
   /// turn a device limitation into a false failure.
   static Future<RuntimeQaOutcome> verify(
-      Future<RuntimeReport?> Function() run) async {
+      Future<RuntimeReport?> Function() run,
+      {bool hardwareApp = false}) async {
     RuntimeReport? report;
     try {
       report = await run();
@@ -63,10 +64,11 @@ class RuntimeQa {
         message: 'Runtime check unavailable: $e',
       );
     }
-    return evaluate(report);
+    return evaluate(report, hardwareApp: hardwareApp);
   }
 
-  static RuntimeQaOutcome evaluate(RuntimeReport? report) {
+  static RuntimeQaOutcome evaluate(RuntimeReport? report,
+      {bool hardwareApp = false}) {
     if (report == null) {
       return const RuntimeQaOutcome(
         report: null,
@@ -82,6 +84,18 @@ class RuntimeQa {
         message: report.blank
             ? 'The app rendered a blank screen.'
             : report.fatalErrors.first,
+      );
+    }
+    // The app painted, but every control the probe could reach did nothing.
+    // That is a static mockup: it looks finished and cannot be used. Hardware
+    // apps are exempt - their buttons answer through a bridge, not the DOM.
+    if (report.inert && !hardwareApp) {
+      return RuntimeQaOutcome(
+        report: report,
+        blocked: true,
+        message: 'The app renders, but none of its ${report.sampled} controls '
+            'did anything when tapped. It is a static mockup, so it was not '
+            'built. Wire every control to real behaviour.',
       );
     }
     return RuntimeQaOutcome(

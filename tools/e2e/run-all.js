@@ -136,6 +136,13 @@ async function main() {
     stdio: 'inherit',
     cwd: REPO,
   });
+  // A mockup renders; it just cannot be used. This is the only check in the
+  // suite that executes the controls and measures whether anything happened, so
+  // it is what keeps a beautiful static page from being called a working app.
+  execFileSync(process.execPath, [path.join(__dirname, 'functional-gate.js')], {
+    stdio: 'inherit',
+    cwd: REPO,
+  });
 
   const projects = collectProjects();
   if (!projects.length) {
@@ -183,6 +190,7 @@ async function main() {
       '05-bridge': 'Visits: 2',
       'starter/expensetracker': 'Coffee',
       'starter/reference': 'Client dinner',
+      'starter/inventory': 'Copper pipe 2 m',
     }[project.name];
     const restartOk = !restartExpect ||
       !!(restart && restart.textSample && restart.textSample.includes(restartExpect));

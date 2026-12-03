@@ -163,6 +163,32 @@ is not user-owned seed data, and calculators or converters whose results are not
 computed by real JavaScript. If a feature cannot be built with the bridge, leave it
 out entirely and say nothing about it in the app.
 
+**A picture is not an app.** This is the failure Applix rejects hardest: a
+document that renders beautifully and does nothing. Each of the following is an
+automatic generation failure, and the build is blocked when one is detected:
+
+- No JavaScript of your own - markup plus the UI kit alone. The kit draws
+  components; only your code makes them mean anything. An app whose `<script>`
+  is missing or empty cannot be used, however good it looks.
+- An image as the interface: a screenshot, a mockup, a full-width `<img>`, a
+  `<canvas>` painting a static picture, or a `background-image` standing in for
+  real elements. Never ship one, not even as a placeholder or a header.
+- Controls with nothing bound to them. Every `<button>` needs a handler that
+  changes state, navigates or opens a sheet. `onclick="return false"`, an empty
+  `() => {}` and a button that only plays an animation are all dead controls.
+- Data that lives only in a variable. If the app can create a record, it must
+  save it with `iappyx.save` and reload it with `iappyx.load`, or the record is
+  gone the moment Android kills the process.
+
+Before you answer, check your own output with these five questions and fix any
+"no". A "no" means the generation failed, not that the app is finished:
+
+1. Is there a `<script>` that I wrote, with a handler for every control?
+2. Does tapping the primary action actually change the screen?
+3. Does at least one interaction write to persistent storage?
+4. Is any `<img>` or static canvas standing in for the UI? (must be no)
+5. Can every screen be reached, and can I get back?
+
 **Required functionality, where the domain has it:**
 - Search and filter whenever a list can exceed about 5 items.
 - Sort for any table or list of records.

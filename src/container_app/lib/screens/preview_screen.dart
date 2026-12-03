@@ -41,6 +41,7 @@ import '../services/settings_service.dart';
 import '../services/ui_kit.dart';
 import '../services/dev_text_sanitizer.dart';
 import '../services/runtime_probe.dart';
+import '../services/functionality_audit.dart';
 
 class PreviewScreen extends StatefulWidget {
   final String htmlContent;
@@ -1076,7 +1077,16 @@ class _PreviewScreenState extends State<PreviewScreen> {
         ? ''
         : '<script id="applix-runtime">\n$runtime\n</script>';
     var scripts = guard + _consoleCapture + _bridgeShim;
-    if (widget.verifyOnly) scripts += RuntimeProbe.bootstrap;
+    if (widget.verifyOnly) {
+      // Clicking the controls is how a static mockup is caught, but it must
+      // never touch a real native bridge: no verification run may vibrate, open
+      // the camera or send a message. Hardware apps get the plain probe.
+      final source =
+          '${widget.htmlContent}\n${widget.projectFiles.values.join('\n')}';
+      scripts += FunctionalityAudit.usesNativeBridge(source)
+          ? RuntimeProbe.bootstrapWithoutClicks
+          : RuntimeProbe.bootstrap;
+    }
     if (scripts.isEmpty) return html;
     final head = RegExp(r'<head\b[^>]*>', caseSensitive: false).firstMatch(html);
     if (head != null) {

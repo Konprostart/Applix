@@ -74,12 +74,15 @@ for needle in ("class AppPatch", "applyToProject", "applyToHtml",
         errors.append(f"app_patch.dart is missing {needle!r}")
 
 for needle in ("class RuntimeReport", "fatalErrors", "blank", "bootstrap",
-               "window.__applixRuntime", "unhandledrejection"):
+               "window.__applixRuntime", "unhandledrejection",
+               "probeInteraction", "sampled", "responded", "bool get inert",
+               "bootstrapWithoutClicks"):
     if needle not in probe:
         errors.append(f"runtime_probe.dart is missing {needle!r}")
 
 for needle in ("RuntimeProbe.bootstrap", "verifyOnly", "_checkRuntime",
-               "RuntimeReport.parse"):
+               "RuntimeReport.parse", "usesNativeBridge",
+               "RuntimeProbe.bootstrapWithoutClicks"):
     if needle not in preview:
         errors.append(f"preview_screen.dart is missing {needle!r}")
 
@@ -133,6 +136,47 @@ if _RUNTIME_GUARD.exists():
         )
 else:
     errors.append("tools/check_runtime_guard.py is missing")
+
+# The functionality gate is what stops a static mockup from becoming an APK.
+# 0.9.19 shipped one because every gate asked "does it render?" and a picture
+# renders perfectly. CI must fail if any link in this chain is removed.
+FUNCTIONALITY = ROOT / "src/container_app/lib/services/functionality_audit.dart"
+FUNCTIONALITY_TEST = ROOT / "src/container_app/test/functionality_audit_test.dart"
+functionality = read(FUNCTIONALITY, "FunctionalityAudit service")
+read(FUNCTIONALITY_TEST, "FunctionalityAudit tests")
+
+for needle in ("class FunctionalityAudit", "blockingIssues", "canBuild",
+               "no-behavior", "dead-controls", "empty-handlers", "image-interface",
+               "no-persistence", "buildRepairMessage", "platformScriptIds"):
+    if needle not in functionality:
+        errors.append(f"functionality_audit.dart is missing {needle!r}")
+
+# The audit is only useful if the build path calls it, before the packager.
+if "FunctionalityAudit.blockingIssues" not in create:
+    errors.append("create_screen.dart no longer blocks a build on "
+                  "FunctionalityAudit.blockingIssues - a static mockup can ship again")
+if "_repairFunctionality" not in create:
+    errors.append("create_screen.dart no longer repairs a static app")
+# Functionality must be repaired *before* the cosmetic passes, or a polish
+# rewrite can preserve the mockup.
+_repair_at = create.find("_repairFunctionality(")
+_bridge_at = create.find("_repairBridgeIssues(current")
+_polish_at = create.find("_polishUi(current")
+if _repair_at < 0 or _bridge_at < 0 or not (_repair_at < _bridge_at < _polish_at):
+    errors.append("_enhanceGenerated must repair functionality, then bridge calls, "
+                  "then polish")
+if "FunctionalityAudit.canBuild(html)" not in create:
+    errors.append("the polish pass can turn a working app into a static one again")
+
+# An unfinished answer must never be built. The old code kept the partial text.
+if "_lastGenerationIncomplete = true;" not in create or "throw Exception('The AI output was cut off" not in create:
+    errors.append("create_screen.dart silently accepts a cut-off document again")
+
+for needle in ("A picture is not an app", "An image as the interface",
+               "No JavaScript of your own",
+               "Controls with nothing bound to them"):
+    if needle not in prompt:
+        errors.append(f"system_prompt.md is missing the mockup prohibition {needle!r}")
 
 if errors:
     for error in errors:

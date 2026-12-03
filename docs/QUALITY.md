@@ -17,7 +17,9 @@ user description
   ↓  ScriptSanitizer.normalize               → module syntax, hidden roots, and the
   ↓                                            deterministic repairs below
   ↓  UiAuditor + one polish pass             → fixes layout/component/structure gaps
-  ↓  RuntimeQa probe                          → the app must actually start
+  ↓  FunctionalityAudit                       → the app must be *usable*, not just render
+  ↓  RuntimeQa probe                          → the app must actually start, and
+  ↓                                            its controls must do something
   ↓  AppGenerator (Kotlin)                    → UI kit + runtime guard into the APK
 ```
 
@@ -26,12 +28,14 @@ part this document can guarantee.
 
 ## 2. What "professional" means here
 
-The rubric in `tools/quality/benchmark.js`, ten criteria worth ten points each:
+The rubric in `tools/quality/benchmark.js`, eleven criteria worth ten points
+each:
 
 | Criterion | Passes when |
 |---|---|
 | renders | real text and controls after the pipeline |
 | clean | no runtime error and no failure card |
+| interactive | clicking the controls changes something (or calls a bridge) |
 | navigation | `mountScreens()` or at least two `.ax-screen` sections |
 | dashboard | summary/stats markup (`.ax-stat`, `.ax-num`, `.summary`) |
 | chart | `donut()`, `barChart()`, `sparkline()`, `<canvas>` or `.ax-chart` |
@@ -41,12 +45,19 @@ The rubric in `tools/quality/benchmark.js`, ten criteria worth ten points each:
 | search | `type="search"`, `.ax-search`, `.ax-segmented` or `.ax-chip` |
 | theme | `data-applix-theme`, `theme-color` or `prefers-color-scheme` |
 
-Six criteria are **core** (`renders`, `clean`, `navigation`, `list`, `form`,
-`persistence`). A score without them is not "usable", whatever the total says -
+Seven criteria are **core** (`renders`, `clean`, `interactive`, `navigation`,
+`list`, `form`, `persistence`). A score without them is not "usable", whatever the total says -
 that gate exists because a one-screen page with a chart could otherwise score 80.
 
 Grades: `professional` = every criterion; `usable` = all core, some polish
-missing; `prototype` = renders but misses core; `toy` = does not render.
+missing; `prototype` = renders but misses core; `toy` = does not render;
+`static mockup` = every control did nothing when clicked, which outranks the
+score because it is a different kind of failure, not a lower amount of polish.
+
+`interactive` is the only criterion that cannot be faked. Every other rule is a
+regex over the source; this one runs the app, clicks up to eight visible
+controls and counts DOM mutations and bridge calls. It exists because 0.9.19
+shipped a static mockup that passed every render-based check.
 
 The rubric targets business/data apps. A stopwatch is not expected to reach
 `usable`; the seven target briefs are expense, inventory, restaurant, CRM,

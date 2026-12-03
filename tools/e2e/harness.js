@@ -36,6 +36,7 @@ function parseArgs(argv) {
     else if (a === '--doc') out.doc = argv[++i];
     else if (a === '--root') out.root = argv[++i];
     else if (a === '--settle') out.settle = Number(argv[++i]);
+    else if (a === '--interact') out.interact = true;
     else if (a === '--json') out.json = true;
     else throw new Error('unknown argument: ' + a);
   }
@@ -209,6 +210,69 @@ function installPreviewBridge(window, store) {
   window.eval(buildNamespaceSource());
 }
 
+/**
+ * Clicks the app's controls and reports whether anything actually happened.
+ *
+ * This is the only check that can tell a working app from a beautiful
+ * screenshot of one. A static mockup has zero runtime errors, a perfect first
+ * paint, and every click lands on nothing - `responded` is 0. A real app mutates
+ * the DOM, opens a sheet, navigates or writes to its store.
+ *
+ * Dialogs are stubbed first so a click can never block the probe, and only
+ * visible, enabled controls are touched (a hidden dialog template is not a user
+ * action).
+ */
+async function probeInteraction(window) {
+  const doc = window.document;
+  const noop = () => {};
+  try { window.confirm = () => false; } catch (e) { /* frozen */ }
+  try { window.alert = noop; } catch (e) { /* frozen */ }
+  try { window.prompt = () => null; } catch (e) { /* frozen */ }
+  try { window.open = () => null; } catch (e) { /* frozen */ }
+
+  const selector =
+    'button, [role="button"], input[type="button"], input[type="submit"], .ax-tab, .ax-nav__item';
+  const targets = Array.from(doc.querySelectorAll(selector))
+    .filter((el) => {
+      if (el.disabled) return false;
+      const cs = window.getComputedStyle(el);
+      return cs.display !== 'none' && cs.visibility !== 'hidden';
+    })
+    .slice(0, 8);
+
+  let mutations = 0;
+  const observer = new window.MutationObserver((records) => {
+    mutations += records.length;
+  });
+  if (doc.body) {
+    observer.observe(doc.body, {
+      childList: true, subtree: true, attributes: true, characterData: true,
+    });
+  }
+
+  const start = mutations;
+  const callsBefore = (window.__applixHarnessCalls || []).length;
+  let responded = 0;
+  for (const el of targets) {
+    const snapshot = mutations;
+    try { el.click(); } catch (e) { /* handler errors are captured above */ }
+    // Let the kit's rAF/transition scheduling finish before measuring.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    if (mutations > snapshot) responded++;
+  }
+  observer.disconnect();
+
+  // A hardware app (torch, vibrate, camera) answers through a bridge instead of
+  // painting. That is a real action, so a recorded bridge call counts too.
+  const bridgeCalls = (window.__applixHarnessCalls || []).length - callsBefore;
+  return {
+    clicked: targets.length,
+    mutated: mutations - start,
+    responded,
+    bridgeCalls,
+  };
+}
+
 async function run(opts) {
   const html = fs.readFileSync(opts.doc, 'utf8');
   const files = readTree(opts.root);
@@ -318,13 +382,26 @@ async function run(opts) {
     }
   }
 
+  // Optional interaction probe: actually click the controls and see whether the
+  // app reacts. This is the only check that can tell a working app from a
+  // beautiful screenshot of one - a static mockup has zero runtime errors and
+  // every click lands on nothing.
+  let interaction = null;
+  if (opts.interact) {
+    try {
+      interaction = await probeInteraction(window);
+    } catch (e) {
+      interaction = { clicked: 0, mutated: 0, responded: 0, error: String(e && e.message ? e.message : e) };
+    }
+  }
+
   const result = {
     mode: opts.mode,
     doc: path.basename(opts.doc),
     errors: [...errors, ...(window.__harnessErrors || [])],
     consoleErrors,
     textLength: visibleText.length,
-    textSample: visibleText.slice(0, 120),
+    textSample: visibleText.slice(0, 400),
     controls: controls.length,
     bodyChildren: body ? body.children.length : 0,
     hiddenRoots,
@@ -337,6 +414,7 @@ async function run(opts) {
     })(),
   };
   result.flow = flowResult;
+  result.interaction = interaction;
   result.store = Object.assign({}, window.__applixHarnessStore || {});
   result.blank = result.textLength < 2 && result.controls === 0;
   // A silent black screen is the bug: nothing rendered AND nothing explained it.

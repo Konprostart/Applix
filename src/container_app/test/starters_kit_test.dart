@@ -37,6 +37,23 @@ void main() {
       });
     }
 
+    test('the inventory starter is a complete, working data app', () {
+      // Shipped in 0.9.20 as the proof that a generated app can be a real
+      // application: navigation, computed analytics, CRUD and persistence.
+      final inventory =
+          File('assets/starters/inventory.html').readAsStringSync();
+      expect(inventory, contains('mountScreens'));
+      expect(inventory, contains('mountBottomNav'));
+      expect(inventory, contains('barChart'));
+      expect(inventory, contains('donut'));
+      expect(inventory, contains('openSheet'));
+      expect(inventory, contains('closeAllSheets'));
+      expect(inventory, contains('confirmDialog'));
+      expect(inventory, contains('iappyx.save'));
+      expect(inventory, contains('iappyx.load'));
+      expect(inventory, contains('reorder'));
+    });
+
     test('todo and notes ship realistic seed data and kit components', () {
       final todo = File('assets/starters/todo.html').readAsStringSync();
       final notes = File('assets/starters/notes.html').readAsStringSync();

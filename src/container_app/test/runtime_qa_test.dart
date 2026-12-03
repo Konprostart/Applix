@@ -68,5 +68,52 @@ void main() {
       expect(outcome.blocked, isFalse);
       expect(outcome.report, isNotNull);
     });
+
+    test('blocks an app whose every control did nothing when tapped', () async {
+      // The runtime signature of a static mockup: it paints, it has controls,
+      // and clicking them changes nothing.
+      final inert = RuntimeReport.fromJson({
+        'ready': true,
+        'loaded': true,
+        'textLength': 900,
+        'interactive': 6,
+        'bodyChildren': 3,
+        'visuals': 0,
+        'errors': <String>[],
+        'sampled': 5,
+        'responded': 0,
+      });
+      expect(inert.inert, isTrue);
+      final outcome = await RuntimeQa.verify(() async => inert);
+      expect(outcome.blocked, isTrue);
+      expect(outcome.message, contains('static mockup'));
+    });
+
+    test('a hardware app is exempt from the click probe', () async {
+      // A torch/vibrate/camera button answers through a bridge, so no DOM
+      // mutation is expected; blocking it would be a false failure.
+      final inert = RuntimeReport.fromJson({
+        'ready': true,
+        'textLength': 400,
+        'interactive': 3,
+        'bodyChildren': 2,
+        'sampled': 3,
+        'responded': 0,
+      });
+      final outcome = await RuntimeQa.verify(() async => inert, hardwareApp: true);
+      expect(outcome.blocked, isFalse);
+    });
+
+    test('an app with no clickable controls is not inert', () {
+      final outcome = RuntimeQa.evaluate(RuntimeReport.fromJson({
+        'ready': true,
+        'textLength': 120,
+        'interactive': 0,
+        'bodyChildren': 1,
+        'sampled': 0,
+        'responded': 0,
+      }));
+      expect(outcome.blocked, isFalse);
+    });
   });
 }

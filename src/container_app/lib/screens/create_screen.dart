@@ -39,6 +39,7 @@ import '../services/bridge_linter.dart';
 import '../version.dart';
 import '../services/project_store.dart';
 import '../services/ui_auditor.dart';
+import '../services/functionality_audit.dart';
 import '../services/settings_service.dart';
 import '../widgets/build_log.dart';
 import '../widgets/generate_result_view.dart';
@@ -552,15 +553,18 @@ class CreateScreenState extends State<CreateScreen> {
     for (final note in result.notes) {
       debugPrint('[generate] $note');
     }
-    if (!result.complete && result.text.trim().isNotEmpty) {
-      // Keep the partial document (better than nothing) but leave a trace: the
-      // next quality pass and the runtime guard both need to know it happened.
-      debugPrint('[generate] answer still incomplete after '
-          '${result.continuations} continuation(s)');
+    // A cut-off answer used to be kept "because it is better than nothing".
+    // It is not: the part that gets cut is the JavaScript, so what survives is
+    // a finished-looking layout with no behaviour - a static mockup that every
+    // render check happily passes. Nothing is built from an unfinished answer.
+    if (!result.complete) {
       _lastGenerationIncomplete = true;
-    } else {
-      _lastGenerationIncomplete = false;
+      throw Exception('The AI output was cut off before the app was finished'
+          '${result.continuations > 0 ? ' (after ${result.continuations} continuation attempt(s))' : ''}. '
+          'Nothing was built. Try again, ask for a smaller app, or pick a model '
+          'with a larger output limit.');
     }
+    _lastGenerationIncomplete = false;
     return result.text;
   }
 
@@ -813,10 +817,18 @@ class CreateScreenState extends State<CreateScreen> {
     if (!mounted || genId != _genId) return;
     setState(() {
       _backgroundBusy = true;
-      _backgroundStage = 'Checking bridge calls...';
+      _backgroundStage = 'Checking that the app actually works...';
     });
     try {
-      var current = await _repairBridgeIssues(firstHtml, genId, background: true);
+      // Functionality first: a static mockup must become a real app before any
+      // cosmetic polish, otherwise the polish pass rewrites the same pretty
+      // picture and the app ships dead.
+      var current = await _repairFunctionality(
+          firstHtml, genId, background: true, files: project.files);
+      if (!mounted || genId != _genId) return;
+      if (!current.trim().startsWith('<')) current = firstHtml;
+      setState(() => _backgroundStage = 'Checking bridge calls...');
+      current = await _repairBridgeIssues(current, genId, background: true);
       if (!mounted || genId != _genId) return;
       if (!current.trim().startsWith('<')) current = firstHtml;
       setState(() => _backgroundStage = 'Polishing UI...');
@@ -973,6 +985,66 @@ class CreateScreenState extends State<CreateScreen> {
     }
   }
 
+  /// Repairs an app that renders but cannot be used.
+  ///
+  /// This is the pass 0.9.19 was missing. Its gates only asked whether the app
+  /// painted without throwing, so a document that was markup and nothing else
+  /// scored perfect: no errors, a beautiful first frame, and five controls that
+  /// did nothing. [FunctionalityAudit] names that shape; this asks the model for
+  /// the behaviour, and the result is adopted only when it strictly reduces the
+  /// blocking findings - a rewrite that keeps the app static is discarded.
+  Future<String> _repairFunctionality(String html, int genId,
+      {bool background = false, Map<String, String>? files}) async {
+    // A multi-file project keeps its behaviour in `src/app.js`; auditing only
+    // the entry document would call a perfectly good app static and ask for a
+    // pointless repair.
+    final project = files ?? _extraFiles;
+    final issues = FunctionalityAudit.blockingIssues(html, files: project);
+    if (issues.isEmpty) return html;
+    if (!mounted || genId != _genId) return html;
+    final provider = _activeProvider;
+    if (provider == null || !provider.isConfigured) return html;
+    if (!background) {
+      setState(() {
+        _aiGenerating = true;
+        _genStartTime = DateTime.now();
+      });
+    }
+    try {
+      final messages = <ChatMessage>[
+        ChatMessage(role: 'user', content: 'Current app code:\n```html\n$html\n```'),
+        ChatMessage(
+            role: 'user', content: FunctionalityAudit.buildRepairMessage(issues)),
+      ];
+      final systemPrompt = await PromptBuilder.getSystemPrompt();
+      final response = await _generateDocument(
+        provider: provider,
+        systemPrompt: systemPrompt,
+        messages: messages,
+      );
+      final repaired = _stripMarkdownFences(response);
+      if (repaired.trim().isEmpty) return html;
+      final candidate = AppProject.parseModelOutput(repaired).entryHtml;
+      if (candidate.trim().isEmpty) return html;
+      // Never swap a working app for a worse one: the repair must remove at
+      // least one blocking finding, and must not introduce a new one.
+      final before = issues.length;
+      final after =
+          FunctionalityAudit.blockingIssues(candidate, files: project).length;
+      if (after >= before) return html;
+      if (!background && mounted && genId == _genId) {
+        _conversation.add(ChatMessage(role: 'assistant', content: candidate));
+      }
+      return candidate;
+    } catch (_) {
+      return html;
+    } finally {
+      if (!background && mounted && genId == _genId) {
+        setState(() => _aiGenerating = false);
+      }
+    }
+  }
+
   /// One automatic polish pass: fixes the things that make a generated app
   /// look like a web page (missing UI Kit classes, no touch targets, no theme
   /// color, content under the status bar, ...).
@@ -1002,6 +1074,13 @@ class CreateScreenState extends State<CreateScreen> {
       );
       final polished = _stripMarkdownFences(response);
       if (!polished.trim().startsWith('<')) return html;
+      // A cosmetic pass must never be able to turn a working app into a static
+      // one. That is the exact regression this release exists to make
+      // impossible, and a model rewrite is not trustworthy enough to skip it.
+      if (FunctionalityAudit.canBuild(html) &&
+          !FunctionalityAudit.canBuild(polished)) {
+        return html;
+      }
       // Never replace working UI with a worse one. "Better" means: it fixes more
       // audit rules, or it keeps the rules and adds real application structure
       // (screens, persistence, chart, empty state, search, theme). Without the
@@ -1149,18 +1228,77 @@ class CreateScreenState extends State<CreateScreen> {
     ));
   }
 
+  /// The build gate's dialog: the document renders, but it is not an app.
+  ///
+  /// It never offers "Build anyway". A static mockup is not a build with a
+  /// warning attached - an APK made from it is a dead app on someone's phone.
+  Future<void> _showStaticAppFailure(List<FunctionalityIssue> issues) async {
+    if (!mounted) return;
+    final fix = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A2E),
+        title: const Text('This is a picture of an app, not an app'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'The generated document renders, but it cannot do anything. '
+                'Nothing is built until it has real behaviour.\n',
+                style: TextStyle(fontSize: 13),
+              ),
+              for (final issue in issues)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('• ${issue.message}',
+                      style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Close')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Fix with AI')),
+        ],
+      ),
+    );
+    if (fix != true || !mounted) return;
+    final before = _htmlController.text.trim();
+    final id = ++_genId;
+    final repaired = await _repairFunctionality(before, id, files: _extraFiles);
+    if (!mounted || id != _genId) return;
+    if (repaired.trim() == before || repaired.trim().isEmpty) {
+      _snack('The AI could not make this app functional. Describe what the '
+          'buttons should do in the chat, then build again.');
+      return;
+    }
+    _useProject(_currentProject(), repaired);
+    _snack('The app now has real behaviour. Tap Build again.');
+  }
+
   /// Runs automatically once a generation finishes, so a broken app is known
   /// before the user taps Build. The build gate reuses this result.
   Future<void> _showRuntimeFailure(RuntimeReport report) async {
     if (!mounted) return;
-    final details = report.blank
-        ? 'The app rendered an empty screen.'
-        : report.fatalErrors.take(3).join('\n\n');
+    final details = report.inert
+        ? 'Nothing happened when the app tapped each of its '
+            '${report.sampled} controls: it is a static mockup, not an app.'
+        : report.blank
+            ? 'The app rendered an empty screen.'
+            : report.fatalErrors.take(3).join('\n\n');
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A2E),
-        title: const Text('The app does not start'),
+        title: Text(report.inert
+            ? 'This app only works as a picture'
+            : 'The app does not start'),
         content: Text(
           'Runtime check failed:\n\n$details\n\n'
           'The app cannot be built until this is fixed, so a white screen '
@@ -1224,7 +1362,10 @@ class CreateScreenState extends State<CreateScreen> {
     if (label.length > 37 || label.codeUnits.length > 37) { _snack('Name too long (max 37 characters).'); return; }
     if (!html.startsWith('<')) { _snack('HTML must start with < (e.g., <!DOCTYPE html>).'); return; }
     if (_runtimeCheckedHtml != html) {
-      final outcome = await RuntimeQa.verify(() => _runRuntimeCheck(html));
+      final outcome = await RuntimeQa.verify(
+        () => _runRuntimeCheck(html),
+        hardwareApp: FunctionalityAudit.usesNativeBridge(html),
+      );
       if (!mounted) return;
       if (outcome.cancelled) {
         _snack(outcome.message);
@@ -1380,6 +1521,25 @@ class CreateScreenState extends State<CreateScreen> {
       final buildHtml = normalized.html;
       final buildFiles = Map<String, String>.from(normalized.files)
         ..removeWhere((k, _) => kitForCheck.containsKey(k));
+
+      // The gate that makes a static mockup impossible to ship. Everything else
+      // in this pipeline asks "does it render?"; a picture of an app renders
+      // perfectly. This asks "can it be used?" before an APK exists.
+      //
+      // A web wrapper is exempt on purpose: it is a redirect to a site, not an
+      // app built out of Applix's own components, so it has no behaviour of its
+      // own to require.
+      final functionality = appType == 'web'
+          ? const <FunctionalityIssue>[]
+          : FunctionalityAudit.blockingIssues(buildHtml, files: buildFiles);
+      if (functionality.isNotEmpty) {
+        for (final issue in functionality) {
+          _addLog('\u274C ${issue.message}');
+        }
+        await _showStaticAppFailure(functionality);
+        return;
+      }
+
       final project = AppProject(
         entry: 'index.html',
         files: {'index.html': buildHtml, ...buildFiles},

@@ -40,6 +40,12 @@ class RuntimeReport {
   final List<String> errors;
   final String? inconclusiveReason;
 
+  /// How many controls the interaction probe clicked, and how many of those
+  /// clicks changed the DOM. A mockup answers 0 for both: it has controls and
+  /// no behaviour, so the clicks land on nothing.
+  final int sampled;
+  final int responded;
+
   const RuntimeReport({
     required this.ready,
     required this.loaded,
@@ -49,6 +55,8 @@ class RuntimeReport {
     required this.visuals,
     required this.errors,
     this.inconclusiveReason,
+    this.sampled = 0,
+    this.responded = 0,
   });
 
   factory RuntimeReport.fromJson(Map<String, dynamic> json) {
@@ -68,6 +76,8 @@ class RuntimeReport {
       bodyChildren: asInt(json['bodyChildren']),
       visuals: asInt(json['visuals']),
       errors: errors,
+      sampled: asInt(json['sampled']),
+      responded: asInt(json['responded']),
     );
   }
 
@@ -109,6 +119,12 @@ class RuntimeReport {
       textLength < 2 &&
       interactive == 0 &&
       visuals == 0;
+
+  /// Every control the probe could click did nothing. This is the runtime
+  /// signature of a static mockup: it paints perfectly and cannot be used.
+  /// Hardware apps are exempt because their buttons answer through a bridge
+  /// instead of changing the DOM - the caller decides that.
+  bool get inert => ready && sampled >= 2 && responded == 0;
 
   bool get fatal => fatalErrors.isNotEmpty || blank;
 
@@ -190,6 +206,62 @@ class RuntimeProbe {
     };
     document.addEventListener('DOMContentLoaded', function () { r.domReady = true; });
     window.addEventListener('load', function () { r.loaded = true; });
+    // Clicks every control once and counts how many actually changed the DOM.
+    // A static mockup - the shape that "looks like a picture" - renders with no
+    // errors and answers 0 here; nothing else in the pipeline can see that.
+    function probeInteraction() {
+      try {
+        var nodes = document.querySelectorAll(
+          'button, [role="button"], input[type="button"], input[type="submit"]');
+        var targets = [];
+        for (var i = 0; i < nodes.length && targets.length < 5; i++) {
+          var node = nodes[i];
+          if (node.disabled) continue;
+          var style = window.getComputedStyle(node);
+          if (style.display === 'none' || style.visibility === 'hidden') continue;
+          targets.push(node);
+        }
+        r.sampled = targets.length;
+        r.responded = 0;
+        if (!targets.length) { r.ready = true; return; }
+        // A click must never hang the probe on a native dialog.
+        try { window.confirm = function () { return false; }; } catch (_) {}
+        try { window.alert = function () {}; } catch (_) {}
+        try { window.prompt = function () { return null; }; } catch (_) {}
+        try { window.open = function () { return null; }; } catch (_) {}
+        var mutations = 0;
+        var observer = null;
+        try {
+          observer = new MutationObserver(function (records) { mutations += records.length; });
+          if (document.body) {
+            observer.observe(document.body, {
+              childList: true, subtree: true, attributes: true, characterData: true
+            });
+          }
+        } catch (_) {}
+        var index = 0;
+        function step() {
+          if (index >= targets.length) {
+            try { if (observer) observer.disconnect(); } catch (_) {}
+            r.mutated = mutations;
+            r.ready = true;
+            return;
+          }
+          var before = mutations;
+          try { targets[index].click(); } catch (_) {}
+          index++;
+          setTimeout(function () {
+            if (mutations > before) r.responded++;
+            step();
+          }, 40);
+        }
+        step();
+      } catch (e) {
+        push('Interaction probe failed: ' + (e && e.message ? e.message : e));
+        r.ready = true;
+      }
+    }
+
     setTimeout(function () {
       try {
         var body = document.body;
@@ -197,7 +269,7 @@ class RuntimeProbe {
         r.interactive = document.querySelectorAll('button, a, input, select, textarea, [role="button"], [onclick]').length;
         r.bodyChildren = body ? body.children.length : 0;
         r.visuals = document.querySelectorAll('canvas, svg, video, img').length;
-        r.ready = true;
+        probeInteraction();
       } catch (e) {
         push('Runtime probe failed: ' + (e && e.message ? e.message : e));
         r.ready = true;
@@ -207,6 +279,15 @@ class RuntimeProbe {
 })();
 </script>
 ''';
+
+  /// The probe without the click test.
+  ///
+  /// A verification run must never have side effects. An app that talks to a
+  /// hardware bridge (camera, SMS, torch, call) would otherwise be clicked for
+  /// real during the check; those apps are exempt from the probe entirely, and
+  /// the static audit still decides whether their buttons are wired.
+  static String get bootstrapWithoutClicks =>
+      bootstrap.replaceFirst('probeInteraction();', 'r.ready = true;');
 
   /// Injects the probe before app code, right after `<head>` when possible.
   static String inject(String html) {
